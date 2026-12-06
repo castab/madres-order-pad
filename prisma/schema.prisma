@@ -1,0 +1,124 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../printer-service/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model OrderEvent {
+  eventId    BigInt   @id @default(autoincrement()) @map("event_id")
+  orderId    String   @map("order_id")
+  occurredAt DateTime @db.Timestamptz(3) @map("occurred_at")
+  eventType  String   @map("event_type")
+  orderJsonb Json     @db.JsonB @map("order_jsonb")
+
+  @@index([orderId, eventId(sort: Desc)], map: "order_events_latest_idx")
+  @@map("order_events")
+}
+
+model Station {
+  id Int @id
+  referenceCounter BigInt @default(0) @map("reference_counter")
+  menuRevision BigInt @default(0) @map("menu_revision")
+  @@map("station")
+}
+
+/// One flavor, container or topping; data repeats the category so it stands alone.
+model Choice {
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  category String
+  position Int
+  data     Json   @db.JsonB
+
+  @@index([category, position], map: "fionas_choices_position_idx")
+  @@map("fionas_choices")
+}
+
+model Workspace {
+  id String @id
+  cookieId String? @unique @map("cookie_id")
+  revision Int @default(0)
+  draft Json @db.JsonB
+  latestTicketId String? @map("latest_ticket_id")
+  latestTicket Ticket? @relation("latest", fields: [latestTicketId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  tickets Ticket[] @relation("owner")
+  @@map("workspaces")
+}
+
+model Ticket {
+  id      String @id
+  content Json   @db.JsonB
+  attempts Attempt[]
+  workspaceId String @map("workspace_id")
+  workspace Workspace @relation("owner", fields: [workspaceId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  latestFor Workspace[] @relation("latest")
+
+  @@map("tickets")
+}
+
+model Attempt {
+  id       String @id
+  ticketId String @map("ticket_id")
+  content  Json   @db.JsonB
+  ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  dispatch PrintDispatch?
+
+  @@index([ticketId])
+  @@map("print_attempts")
+}
+
+model PrintDispatch {
+  attemptId String @id @map("attempt_id")
+  request   Json   @db.JsonB
+  result    Json?  @db.JsonB
+  completedAt DateTime? @db.Timestamptz(3) @map("completed_at")
+  attempt   Attempt @relation(fields: [attemptId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("print_dispatches")
+}
+
+model AccessCode {
+  id String @id
+  codeHash String @map("code_hash")
+  createdAt DateTime @db.Timestamptz(3) @map("created_at")
+  redeemBy DateTime @db.Timestamptz(3) @map("redeem_by")
+  redeemedAt DateTime? @db.Timestamptz(3) @map("redeemed_at")
+  revokedAt DateTime? @db.Timestamptz(3) @map("revoked_at")
+  session AuthSession?
+  @@index([redeemBy])
+  @@map("access_codes")
+}
+model AuthSession {
+  tokenHash String @id @map("token_hash")
+  codeId String @unique @map("code_id")
+  device String
+  authenticatedAt DateTime @db.Timestamptz(3) @map("authenticated_at")
+  expiresAt DateTime @db.Timestamptz(3) @map("expires_at")
+  code AccessCode @relation(fields: [codeId], references: [id])
+  @@index([expiresAt])
+  @@map("auth_sessions")
+}
+model AuthRate {
+  key String @id
+  count Int
+  expiresAt DateTime @db.Timestamptz(3) @map("expires_at")
+  @@index([expiresAt])
+  @@map("auth_rates")
+}
+model AuthEvent {
+  id BigInt @id @default(autoincrement())
+  kind String
+  userId String? @map("user_id")
+  codeId String? @map("code_id")
+  ipHash String? @map("ip_hash")
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  @@index([createdAt])
+  @@map("auth_events")
+}
+model AccessWorkspace {
+  browserHash String @id @map("browser_hash")
+  workspaceKey String @unique @map("workspace_key")
+  @@map("access_workspaces")
+}
