@@ -220,7 +220,11 @@ export class PrintSession {
     }
   }
 
-  async submit(printer: TicketPrinter, confirmed = false): Promise<void> {
+  async submit(
+    printer: TicketPrinter,
+    confirmed = false,
+    customerCopy = false,
+  ): Promise<void> {
     if (
       this.busy ||
       this.state.phase !== 'ready' ||
@@ -248,6 +252,7 @@ export class PrintSession {
       startedAt: this.now(),
       mode: printer.mode,
       reprint: false,
+      ...(customerCopy ? { customerCopy: true as const } : {}),
     };
     this.update({ ...this.state, phase: 'saving' });
     try {
@@ -277,6 +282,7 @@ export class PrintSession {
     printer: TicketPrinter,
     reprint: boolean,
     confirmed = false,
+    customerCopy = false,
   ): Promise<void> {
     if (this.busy || this.state.phase !== 'ready' || !this.state.ticket) return;
     if (!reprint && this.state.attempts.length > 0) return;
@@ -286,7 +292,13 @@ export class PrintSession {
         (this.requiresConfirmation() && !confirmed))
     )
       return;
-    await this.send(printer, this.state.ticket, reprint, this.state.draft);
+    await this.send(
+      printer,
+      this.state.ticket,
+      reprint,
+      this.state.draft,
+      customerCopy,
+    );
   }
 
   private async send(
@@ -294,6 +306,7 @@ export class PrintSession {
     ticket: OrderTicket,
     reprint: boolean,
     draft?: OrderDraft,
+    customerCopy = false,
   ): Promise<void> {
     this.busy = true;
     await this.draftWrites;
@@ -309,6 +322,7 @@ export class PrintSession {
       startedAt: this.now(),
       mode: printer.mode,
       reprint,
+      ...(customerCopy ? { customerCopy: true as const } : {}),
     };
     this.update({ phase: 'saving', ticket, attempts: previous, draft });
     try {
@@ -351,6 +365,7 @@ export class PrintSession {
       const response = await printer.print(ticket, {
         reprint,
         attemptId: attempt.id,
+        ...(attempt.customerCopy ? { customerCopy: true as const } : {}),
       });
       if (response.status === 'handoff') {
         this.update({

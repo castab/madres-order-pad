@@ -445,6 +445,51 @@ test('each plate shows its sides and taco counts as separate chips, and plates w
   await expect(maria.getByText('No sides', { exact: true })).toHaveCount(1);
 });
 
+test('taco chips show toppings left off as a highlighted exception', async ({
+  page,
+  context,
+}) => {
+  const order = parseOrder({
+    ticket: parseTicket({
+      schema: 2,
+      id: 't50',
+      createdAt: before(2),
+      reference: '0050',
+      plates: [
+        {
+          lines: [
+            { protein: 'Asada', quantity: 2 },
+            { protein: 'Asada', quantity: 1, without: ['Onion'] },
+            {
+              protein: 'Chicken',
+              quantity: 1,
+              without: ['Cilantro', 'Cabbage', 'Onion'],
+            },
+          ],
+          sides: [],
+        },
+      ],
+    }),
+    submittedAt: before(2),
+    status: 'open',
+  });
+  await backend(context, [order]);
+  await page.goto('/queue/');
+  const tacos = page
+    .getByRole('article', { name: 'Order #0050' })
+    .getByRole('list', { name: 'Tacos' });
+  await expect(tacos.getByRole('listitem')).toHaveText([
+    '2 Asada',
+    '1 Asada No onion',
+    '1 Chicken Plain',
+  ]);
+  const usual = tacos.getByRole('listitem').first();
+  await expect(usual.locator('.chip-note')).toHaveCount(0);
+  await expect(
+    tacos.getByRole('listitem').nth(1).locator('.chip-note'),
+  ).toHaveText('No onion');
+});
+
 type Placed = {
   position: number;
   x: number;

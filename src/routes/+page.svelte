@@ -10,21 +10,23 @@
     draftTacos,
     draftTacosByProtein,
     orderByMenu,
-    cancelLine,
-    editLine,
-    editUnchanged,
+    addTaco,
+    lineKey,
+    lineName,
+    toppings,
+    toppingNote,
+    sortToppings,
+    changeLineQuantity,
     removeLine as removeDraftLine,
     commitLine,
     addPlate as addDraftPlate,
     selectPlate as selectDraftPlate,
     removePlate as removeDraftPlate,
-    moveLine as moveDraftLine,
     togglePlateSide,
     draftTicket,
     hasPendingLine,
     prepareDraftForPrint,
     type OrderDraft,
-    type LineEditor,
     type Plate,
   } from '#lib/tickets/order.js';
   import { fetchTally } from '#lib/orders/tally-client.js';
@@ -70,6 +72,8 @@
     message: 'Checking the server’s USB printer…',
   });
   let outputConfirmed = $state(false);
+  /** Asked for at print time only; it clears after every accepted print. */
+  let customerCopy = $state(false);
   let formError = $state('');
   let online = $state(true);
   let healthRunning = $state(false);
@@ -112,7 +116,6 @@
       !draft.submittedTicketId,
   );
   const unfinished = $derived(!!draft && hasPendingLine(draft));
-  const editorComplete = $derived(!!draft?.editor.protein);
   const needsConfirmation = $derived(
     last?.result?.status === 'outcome-unknown',
   );
@@ -188,15 +191,45 @@
     ).length,
   );
 
-  const editing = $derived(draft?.editing !== undefined);
-  const full = $derived(!editing && lineCount >= 30);
-  const unchangedEdit = $derived(!!draft && editUnchanged(draft));
-  const canSave = $derived(
-    editable && editorComplete && !full && !unchangedEdit,
-  );
+  /**
+   * Below 760 px the order list follows the protein buttons. It moves in the
+   * DOM, not with CSS, so reading and focus order match what is on screen.
+   */
+  let narrow = $state(false);
+  $effect(() => {
+    const wide = matchMedia('(min-width: 760px)');
+    const update = () => (narrow = !wide.matches);
+    update();
+    wide.addEventListener('change', update);
+    return () => wide.removeEventListener('change', update);
+  });
+  const full = $derived(lineCount >= 30);
+  /** Tacos per protein on the active plate, shown on the protein buttons. */
+  const activeCounts = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const line of activePlate?.lines ?? [])
+      counts.set(line.protein, (counts.get(line.protein) ?? 0) + line.quantity);
+    return counts;
+  });
+  /**
+   * Toppings left off the next taco tapped in. Every taco gets all of them
+   * unless staff change this, and it returns to all toppings after each taco.
+   */
+  let nextWithout = $state<readonly string[]>([]);
+  function toggleTopping(topping: string) {
+    nextWithout = sortToppings(
+      nextWithout.includes(topping)
+        ? nextWithout.filter((name) => name !== topping)
+        : [...nextWithout, topping],
+    );
+  }
+  /** The active plate's line that a protein tap would add to, if any. */
+  const tapTarget = (protein: string) =>
+    activePlate?.lines.find(
+      (line) => lineKey(line) === lineKey({ protein, without: nextWithout }),
+    );
   const canAddPlate = $derived(
     editable &&
-      !editing &&
       plates.length < maxPlates &&
       (!!activePlate?.lines.length || !!draft?.editor.protein),
   );
@@ -227,9 +260,7 @@
         .map((name) => ({ name, offMenu: true })),
     ];
   }
-  const proteinChoices = $derived(
-    choices('protein', draft?.editor.protein ? [draft.editor.protein] : []),
-  );
+  const proteinChoices = $derived(choices('protein', [...activeCounts.keys()]));
   const sideChoices = $derived(choices('side', activePlate?.sides ?? []));
   const menuMissing = (category: string) =>
     menu
@@ -417,13 +448,20 @@
 
   function changeName(input: HTMLInputElement) {
     if (!draft) return;
+    const [first = '', ...rest] = Array.from(
+      input.value.replace(/[\p{Cc}\u2028\u2029]/gu, ''),
+    ).slice(0, 80);
     const name = cleanCustomerName(
-      Array.from(input.value.replace(/[\p{Cc}\u2028\u2029]/gu, ''))
-        .slice(0, 80)
-        .join(''),
+      first.toLocaleUpperCase() + rest.join(''),
       false,
     );
-    input.value = name;
+    if (input.value !== name) {
+      // Keep the caret where it was when only a letter's case changed.
+      const { selectionStart, selectionEnd } = input;
+      const sameLength = name.length === input.value.length;
+      input.value = name;
+      if (sameLength) input.setSelectionRange(selectionStart, selectionEnd);
+    }
     changeDraft({ ...draft, name });
   }
 
@@ -444,26 +482,23 @@
     if (request === menuRequest) menu = next;
   }
 
-  function changeEditor(editor: LineEditor) {
-    if (draft) changeDraft({ ...draft, editor });
-  }
-
   /** Every saved change keeps plates in menu order, as the ticket prints them. */
-  function applyChange(change: (draft: OrderDraft) => OrderDraft) {
-    if (!draft || !editable) return;
+  function applyChange(change: (draft: OrderDraft) => OrderDraft): boolean {
+    if (!draft || !editable) return false;
     try {
       const next = change(draft);
       changeDraft(menu ? orderByMenu(next, menu) : next);
+      return true;
     } catch (error) {
       formError = (error as Error).message;
+      return false;
     }
   }
 
-  function changeQuantity(amount: number) {
-    if (!draft || !editable) return;
-    const quantity = draft.editor.quantity + amount;
-    if (quantity < 1 || quantity > maxQuantity) return;
-    changeEditor({ ...draft.editor, quantity });
+  /** Toppings left off apply to one tap; the next taco starts with all of them. */
+  function tapProtein(protein: string) {
+    const without = nextWithout;
+    if (applyChange((d) => addTaco(d, protein, without))) nextWithout = [];
   }
 
   let confirmingPlate = $state<number>();
@@ -495,8 +530,8 @@
     const previousAttempt = last?.id;
     const previousDraft = draft;
     try {
-      if (reprint) await session.print(printer, true, confirmed);
-      else await session.submit(printer, confirmed);
+      if (reprint) await session.print(printer, true, confirmed, customerCopy);
+      else await session.submit(printer, confirmed, customerCopy);
       const completed = viewState.attempts.at(-1);
       const ticket = viewState.ticket;
       if (viewState.notice) {
@@ -508,7 +543,14 @@
       ) {
         if (completed.result.status === 'accepted') {
           previewTimestamp = new Date().toISOString();
+          nextWithout = [];
+          customerCopy = false;
           void refreshTally();
+          if (completed.mode === 'linux-cups' && completed.result.simulated)
+            void downloadReceipt(
+              completed.id,
+              `order-${ticket.reference}${reprint ? '-reprint' : ''}.pdf`,
+            );
           if (
             previousDraft !== viewState.draft &&
             !viewState.draft?.submittedTicketId
@@ -517,11 +559,12 @@
             resetScroll();
           }
           showToast(
-            completed.result.simulated
+            (completed.result.simulated
               ? `${reprint ? 'Reprint' : 'Order'} #${ticket.reference} saved as PDF`
               : reprint
                 ? `Reprint of #${ticket.reference} sent`
-                : `Order #${ticket.reference} sent to the printer`,
+                : `Order #${ticket.reference} sent to the printer`) +
+              (completed.customerCopy ? ' with a customer copy' : ''),
             completed.result.simulated
               ? completed.result.message
               : reprint
@@ -552,6 +595,25 @@
     }
   }
 
+  /** PDF mode: hands the browser a copy of the PDF the service just saved. */
+  async function downloadReceipt(attemptId: string, filename: string) {
+    try {
+      const response = await fetch(`/api/receipts/${attemptId}.pdf`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) return;
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch {
+      // The copy is a convenience: the PDF stays on the server under View PDF.
+    }
+  }
+
   function resetScroll() {
     for (const panel of document.querySelectorAll(
       '.builder-content, .order-panel, .editor-pane',
@@ -567,6 +629,8 @@
     )
       return;
     await session.newOrder(outputConfirmed);
+    nextWithout = [];
+    customerCopy = false;
     dismissToast();
     // Preserve acknowledgment while the latest saved result is still unknown.
     formError = '';
@@ -731,6 +795,127 @@
     </div>
   {/if}
 
+  {#snippet orderList(current: OrderDraft)}
+    {#if (hasLines || multiPlate) && !current.submittedTicketId}
+      <section class="saved-section" aria-labelledby="saved-title">
+        <div class="section-label">
+          <h2 id="saved-title">Tacos on this order</h2>
+          <span>{lineCount} of 30 lines</span>
+        </div>
+        {#each plates as plate, p (p)}
+          <div
+            class="plate-group"
+            class:active={multiPlate && p === current.activePlate}
+          >
+            {#if multiPlate}
+              <div class="plate-heading">
+                <h3>Plate {p + 1}</h3>
+                <span>{sidesText(plate)}</span>
+                <button
+                  class="remove-line"
+                  aria-label={`Remove plate ${p + 1}`}
+                  disabled={!editable}
+                  onclick={() => removePlate(p)}>{@render icon('trash')}</button
+                >
+              </div>
+              {#if confirmingPlate === p}
+                <div class="plate-confirm" role="alert">
+                  <span
+                    >Remove plate {p + 1} and its {plural(
+                      totalTacos([plate]),
+                      'taco',
+                    )}?</span
+                  >
+                  <button
+                    class="ghost"
+                    onclick={() => (confirmingPlate = undefined)}>Keep</button
+                  ><button
+                    class="secondary danger"
+                    onclick={() => removePlate(p)}>Remove plate</button
+                  >
+                </div>
+              {/if}
+            {:else}
+              <p class="plate-sides">Sides: {sidesText(plate)}</p>
+            {/if}
+            <ol
+              class="saved-lines"
+              aria-label={multiPlate ? `Plate ${p + 1} tacos` : 'Order tacos'}
+            >
+              {#each plate.lines as line, l (lineKey(line))}
+                {@const where = multiPlate ? ` on plate ${p + 1}` : ''}
+                {@const name = lineName(line)}
+                {@const note = toppingNote(line.without)}
+                <li>
+                  <div class="saved-line">
+                    <span class="saved-copy"
+                      ><strong>{line.protein}</strong>{#if note}<span
+                          class="topping-note">{note}</span
+                        >{/if}</span
+                    >
+                    <div
+                      class="line-stepper"
+                      role="group"
+                      aria-label={`${name}${where} quantity`}
+                    >
+                      <button
+                        class="step-button minus"
+                        aria-label={`One fewer ${name}${where}`}
+                        disabled={!editable || line.quantity <= 1}
+                        onclick={() =>
+                          applyChange((d) => changeLineQuantity(d, p, l, -1))}
+                        >−</button
+                      ><span class="line-count">{line.quantity}</span><button
+                        class="step-button plus"
+                        aria-label={`One more ${name}${where}`}
+                        disabled={!editable || line.quantity >= maxQuantity}
+                        onclick={() =>
+                          applyChange((d) => changeLineQuantity(d, p, l, 1))}
+                        >+</button
+                      >
+                    </div>
+                  </div>
+                  <button
+                    class="remove-line"
+                    aria-label={`Remove ${name}${where}`}
+                    disabled={!editable}
+                    onclick={() => applyChange((d) => removeDraftLine(d, p, l))}
+                    >{@render icon('trash')}</button
+                  >
+                </li>
+              {:else}
+                <li class="plate-empty">No tacos on this plate yet</li>
+              {/each}
+            </ol>
+          </div>
+        {/each}
+      </section>
+    {/if}
+  {/snippet}
+
+  <!-- Last in the form on every layout: the name is the final step before printing. -->
+  {#snippet nameField(current: OrderDraft)}
+    <div class="name-field">
+      <label for="order-name">Customer name (optional)</label>
+      <input
+        id="order-name"
+        type="text"
+        autocomplete="off"
+        autocapitalize="sentences"
+        placeholder={fallbackName}
+        value={current.name}
+        disabled={!editable}
+        aria-describedby="name-hint"
+        oninput={(event) => changeName(event.currentTarget)}
+      />
+      <p id="name-hint">
+        {current.submittedTicketId
+          ? `Left blank, the ticket says “${fallbackName}”`
+          : 'Left blank, the ticket uses the order number.'}
+      </p>
+    </div>
+  {/snippet}
+
   <main class="builder-content">
     <div class="order-panel">
       {#if printerStatus.mode === 'pdf'}
@@ -826,136 +1011,13 @@
               : 'Nothing saved yet'}</span
           >
         </div>
-        <div class="name-field">
-          <label for="order-name">Customer name (optional)</label>
-          <input
-            id="order-name"
-            type="text"
-            autocomplete="off"
-            placeholder={fallbackName}
-            value={draft.name}
-            disabled={!editable}
-            aria-describedby="name-hint"
-            oninput={(event) => changeName(event.currentTarget)}
-          />
-          <p id="name-hint">
-            {draft.submittedTicketId
-              ? `Left blank, the ticket says “${fallbackName}”`
-              : 'Left blank, the ticket uses the order number.'}
-          </p>
-        </div>
-        {#if (hasLines || multiPlate) && !draft.submittedTicketId}
-          <section class="saved-section" aria-labelledby="saved-title">
-            <div class="section-label">
-              <h2 id="saved-title">Tacos on this order</h2>
-              <span>{lineCount} of 30 lines</span>
-            </div>
-            {#each plates as plate, p (p)}
-              <div
-                class="plate-group"
-                class:active={multiPlate && p === draft.activePlate}
-              >
-                {#if multiPlate}
-                  <div class="plate-heading">
-                    <h3>Plate {p + 1}</h3>
-                    <span>{sidesText(plate)}</span>
-                    <button
-                      class="remove-line"
-                      aria-label={`Remove plate ${p + 1}`}
-                      disabled={!editable}
-                      onclick={() => removePlate(p)}
-                      >{@render icon('trash')}</button
-                    >
-                  </div>
-                  {#if confirmingPlate === p}
-                    <div class="plate-confirm" role="alert">
-                      <span
-                        >Remove plate {p + 1} and its {plural(
-                          totalTacos([plate]),
-                          'taco',
-                        )}?</span
-                      >
-                      <button
-                        class="ghost"
-                        onclick={() => (confirmingPlate = undefined)}
-                        >Keep</button
-                      ><button
-                        class="secondary danger"
-                        onclick={() => removePlate(p)}>Remove plate</button
-                      >
-                    </div>
-                  {/if}
-                {:else}
-                  <p class="plate-sides">Sides: {sidesText(plate)}</p>
-                {/if}
-                <ol
-                  class="saved-lines"
-                  aria-label={multiPlate
-                    ? `Plate ${p + 1} tacos`
-                    : 'Order tacos'}
-                >
-                  {#each plate.lines as line, l (line.protein)}
-                    {@const isEditing =
-                      draft.editing?.plate === p && draft.editing.line === l}
-                    {@const where = multiPlate ? ` on plate ${p + 1}` : ''}
-                    <li>
-                      <button
-                        class="saved-line"
-                        class:editing={isEditing}
-                        aria-label={`Edit ${line.quantity} ${line.protein}${where}`}
-                        aria-pressed={isEditing}
-                        disabled={!editable}
-                        onclick={() => applyChange((d) => editLine(d, p, l))}
-                      >
-                        <span class="line-count">{line.quantity}</span><span
-                          class="saved-copy"
-                          ><strong>{line.protein}</strong><span
-                            >{isEditing
-                              ? 'Editing now'
-                              : plural(line.quantity, 'taco')}</span
-                          ></span
-                        >
-                      </button>
-                      {#if multiPlate}
-                        <select
-                          class="move-line"
-                          aria-label={`Move ${line.protein}${where} to another plate`}
-                          disabled={!editable || editing}
-                          onchange={(event) => {
-                            const to = Number(event.currentTarget.value);
-                            event.currentTarget.value = '';
-                            applyChange((d) => moveDraftLine(d, p, l, to));
-                          }}
-                        >
-                          <option value="">Move…</option>
-                          {#each plates as _, t (t)}{#if t !== p}<option
-                                value={t}>Plate {t + 1}</option
-                              >{/if}{/each}
-                        </select>
-                      {/if}
-                      <button
-                        class="remove-line"
-                        aria-label={`Remove ${line.protein}${where}`}
-                        disabled={!editable}
-                        onclick={() =>
-                          applyChange((d) => removeDraftLine(d, p, l))}
-                        >{@render icon('trash')}</button
-                      >
-                    </li>
-                  {:else}
-                    <li class="plate-empty">No tacos on this plate yet</li>
-                  {/each}
-                </ol>
-              </div>
-            {/each}
-          </section>
-        {/if}
+        {#if !narrow}{@render orderList(draft)}{/if}
         {#if !hasLines && !multiPlate && !draft.submittedTicketId}
           <p class="empty-order wide-only">
-            Tacos you add show up here. For a single kind of taco, just press
-            Print order.
+            Tap a protein to add a taco. Each tap adds one more.
           </p>
         {/if}
+        {#if !narrow}{@render nameField(draft)}{/if}
       {/if}
     </div>
     <div class="editor-pane">
@@ -963,20 +1025,76 @@
         {#if draft}
           <section class="taco-card" aria-labelledby="taco-title">
             {#if !draft.submittedTicketId}
-              <div class="plate-strip" role="group" aria-label="Plates">
-                {#if multiPlate}{#each plates as plate, p (p)}<button
+              {#if multiPlate}<div
+                  class="plate-strip"
+                  role="group"
+                  aria-label="Plates"
+                >
+                  {#each plates as plate, p (p)}<button
                       class="plate-tab"
                       aria-pressed={p === draft.activePlate}
-                      disabled={!editable || editing}
+                      disabled={!editable}
                       onclick={() => applyChange((d) => selectDraftPlate(d, p))}
                       >Plate {p + 1} · {totalTacos([plate])}</button
-                    >{/each}{/if}
-                <button
-                  class="plate-add"
-                  disabled={!canAddPlate}
-                  onclick={() => applyChange(addDraftPlate)}>+ New plate</button
-                >
+                    >{/each}
+                </div>{/if}
+              <div class="taco-heading">
+                <h1 id="taco-title">
+                  {multiPlate
+                    ? `Add tacos to plate ${draft.activePlate + 1}`
+                    : 'Add tacos'}
+                </h1>
               </div>
+              <fieldset
+                class="toppings"
+                class:changed={nextWithout.length > 0}
+                disabled={!editable}
+              >
+                <legend
+                  >Toppings <span
+                    >{nextWithout.length
+                      ? `Next taco: ${toppingNote(nextWithout).toLowerCase()}`
+                      : 'Every taco gets all three'}</span
+                  ></legend
+                >
+                <div class="topping-grid">
+                  {#each toppings as topping (topping)}{@const on =
+                      !nextWithout.includes(topping)}<button
+                      class="toggle topping"
+                      aria-pressed={on}
+                      onclick={() => toggleTopping(topping)}
+                      ><span aria-hidden="true">{on ? '✓' : '✕'}</span
+                      >{topping}</button
+                    >{/each}<button
+                    class="topping-reset"
+                    disabled={!nextWithout.length}
+                    onclick={() => (nextWithout = [])}>All toppings</button
+                  >
+                </div>
+              </fieldset>
+              <fieldset disabled={!editable}>
+                <legend>Protein <span>Each tap adds one taco</span></legend>
+                <div class="protein-grid">
+                  {#each proteinChoices as { name: protein, offMenu } (protein)}{@const count =
+                      activeCounts.get(protein) ?? 0}{@const target =
+                      tapTarget(protein)}<button
+                      class="protein"
+                      class:added={count > 0}
+                      disabled={!editable ||
+                        (full && !target) ||
+                        (target?.quantity ?? 0) >= maxQuantity}
+                      onclick={() => tapProtein(protein)}
+                      >{protein}{#if offMenu}<span class="off-menu"
+                          >{' · off menu'}</span
+                        >{/if}{#if count}<span
+                          class="protein-count"
+                          aria-hidden="true">{count}</span
+                        >{/if}</button
+                    >{:else}<p class="no-choices">
+                      {menuMissing('proteins')}
+                    </p>{/each}
+                </div>
+              </fieldset>
               <fieldset disabled={!editable}>
                 <legend
                   >{multiPlate
@@ -1002,56 +1120,11 @@
                       </p>{/if}{/each}
                 </div>
               </fieldset>
-              <div class="taco-heading">
-                <h1 id="taco-title">
-                  {editing
-                    ? 'Edit tacos'
-                    : multiPlate
-                      ? `Add tacos to plate ${draft.activePlate + 1}`
-                      : 'Add tacos'}
-                </h1>
-                {#if editing}<span class="badge">Editing</span>{/if}
-              </div>
-              <fieldset disabled={!editable}>
-                <legend>Protein</legend>
-                <div class="protein-grid">
-                  {#each proteinChoices as { name: protein, offMenu } (protein)}<button
-                      class="toggle protein"
-                      aria-pressed={draft.editor.protein === protein}
-                      onclick={() =>
-                        changeEditor({ ...draft!.editor, protein })}
-                      >{protein}{#if offMenu}<span class="off-menu"
-                          >{' · off menu'}</span
-                        >{/if}</button
-                    >{:else}<p class="no-choices">
-                      {menuMissing('proteins')}
-                    </p>{/each}
-                </div>
-              </fieldset>
-              <fieldset disabled={!editable}>
-                <legend>How many</legend>
-                <div
-                  class="quantity-row"
-                  role="group"
-                  aria-label="Taco quantity"
-                >
-                  <button
-                    class="step-button minus"
-                    aria-label="One fewer taco"
-                    disabled={!editable || draft.editor.quantity <= 1}
-                    onclick={() => changeQuantity(-1)}>−</button
-                  >
-                  <span class="quantity-count" aria-label="Quantity"
-                    >{draft.editor.quantity}</span
-                  >
-                  <button
-                    class="step-button plus"
-                    aria-label="One more taco"
-                    disabled={!editable || draft.editor.quantity >= maxQuantity}
-                    onclick={() => changeQuantity(1)}>+</button
-                  >
-                </div>
-              </fieldset>
+              <button
+                class="plate-add"
+                disabled={!canAddPlate}
+                onclick={() => applyChange(addDraftPlate)}>+ New plate</button
+              >
             {:else}
               <h1 id="taco-title">Submitted order</h1>
               <ol class="submitted-plates" aria-label="Submitted plates">
@@ -1065,7 +1138,7 @@
                     >
                     <p>
                       {plate.lines
-                        .map((line) => `${line.quantity} ${line.protein}`)
+                        .map((line) => `${line.quantity} ${lineName(line)}`)
                         .join(' + ')}
                     </p>
                   </li>{/each}
@@ -1080,6 +1153,9 @@
                 : 'Loading your order…'}
             </p>
           </section>{/if}
+        {#if draft && narrow}{@render orderList(draft)}{@render nameField(
+            draft,
+          )}{/if}
 
         <section class="order-tools">
           <button
@@ -1214,7 +1290,9 @@
                             ? attempt.result?.simulated
                               ? 'Server PDF'
                               : 'Server USB'
-                            : `Previous ${attempt.mode} attempt`}</strong
+                            : `Previous ${attempt.mode} attempt`}{attempt.customerCopy
+                            ? ' · Customer copy'
+                            : ''}</strong
                         >
                         <p>
                           {new Date(attempt.startedAt).toLocaleString()} · {attempt
@@ -1252,18 +1330,18 @@
       </p>{:else if problem}<p class="problem" role="status" id="print-help">
         {problem}
       </p>{/if}
-    <div class="line-actions">
-      <button
-        class="ghost"
-        onclick={() => draft && changeDraft(cancelLine(draft))}
-        disabled={!editable || !unfinished}
-        >{editing ? 'Cancel edit' : 'Clear'}</button
-      ><button
-        class="secondary"
-        onclick={() => applyChange(commitLine)}
-        disabled={!canSave}>{editing ? 'Save line' : 'Add tacos'}</button
-      >
-    </div>
+    <label class="output-check customer-copy"
+      ><input
+        type="checkbox"
+        bind:checked={customerCopy}
+        disabled={working}
+        aria-describedby="customer-copy-hint"
+      /><span
+        >Customer copy <small id="customer-copy-hint"
+          >Also prints a slip with the order number and name</small
+        ></span
+      ></label
+    >
     <button
       class="primary print-button"
       aria-describedby={problem ? 'print-help' : undefined}
@@ -1388,6 +1466,11 @@
     max-width: 880px;
     margin: 0 auto;
   }
+  /* On phones the order list sits between the protein buttons and the tools. */
+  .editor-inner > :global(.saved-section),
+  .editor-inner > .name-field {
+    margin-top: 20px;
+  }
   .builder-actions {
     grid-area: actions;
     position: sticky;
@@ -1472,7 +1555,8 @@
     .editor-pane {
       padding: 28px 40px 40px;
     }
-    .protein-grid {
+    .protein-grid,
+    :global(.topping-grid) {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
   }

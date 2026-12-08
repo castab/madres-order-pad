@@ -3,6 +3,7 @@ import type { OrderTicket } from '../../tickets/ticket';
 import {
   parseAttemptResult,
   type PrintAttemptResult,
+  type PrintOptions,
   type TicketPrinter,
 } from '../port';
 
@@ -52,7 +53,7 @@ export class LinuxCupsPrinter implements TicketPrinter {
 
   async print(
     ticket: OrderTicket,
-    options: { reprint: boolean; attemptId: string },
+    options: PrintOptions,
   ): Promise<PrintAttemptResult> {
     try {
       const response = await this.send('/api/print', {

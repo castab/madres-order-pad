@@ -11,7 +11,12 @@
   } from '#lib/orders/order.js';
   import { fetchTrackingEnabled } from '#lib/orders/features.js';
   import { QueueFeed } from '#lib/orders/stream.js';
-  import { totalTacos, type Plate } from '#lib/tickets/ticket.js';
+  import {
+    lineKey,
+    toppingNote,
+    totalTacos,
+    type Plate,
+  } from '#lib/tickets/ticket.js';
   import { fetchTally } from '#lib/orders/tally-client.js';
   import type { Tally } from '#lib/orders/tally.js';
   import AccessMenu from '#lib/auth/AccessMenu.svelte';
@@ -274,10 +279,12 @@
             <span class="chip no-sides">{sidesText(plate)}</span>
           {/if}
           <ul class="chips" aria-label="Tacos">
-            {#each plate.lines as line (line.protein)}
-              <li class="chip taco-chip">
+            {#each plate.lines as line (lineKey(line))}
+              {@const note = toppingNote(line.without)}
+              <li class="chip taco-chip" class:has-note={!!note}>
                 <span class="chip-count">{line.quantity}</span>
                 <span class="chip-name">{line.protein}</span>
+                {#if note}<span class="chip-note">{note}</span>{/if}
               </li>
             {/each}
           </ul>
@@ -688,6 +695,16 @@
   }
   .side-chip svg {
     flex-shrink: 0;
+  }
+  /* Toppings print only as exceptions, so a note always changes the build. */
+  .taco-chip.has-note {
+    border: 1.5px solid var(--state-danger);
+  }
+  .chip-note {
+    color: var(--state-danger);
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1;
   }
   .side-chip .chip-name {
     font-size: 14px;

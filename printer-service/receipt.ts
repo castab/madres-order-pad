@@ -1,8 +1,11 @@
 import PDFDocument from 'pdfkit';
 import {
+  customerCopyLayout,
   formatTicket,
   prepTicketLayout,
   pixelsPerMm,
+  type PrepTicketLayout,
+  type ReceiptNode,
 } from '../src/lib/tickets/format';
 import { parseTicket, type OrderTicket } from '../src/lib/tickets/ticket';
 import { formatAccessCode, SESSION_HOURS } from '../src/lib/auth/model';
@@ -17,22 +20,58 @@ export function receiptLayout(ticket: OrderTicket, reprint: boolean) {
   };
 }
 
-/** Embedded configured font, one receipt page, and shared HTML/PDF geometry. */
+/**
+ * The pages of one job in print order. A customer copy comes out first, so
+ * staff hand it over while the prep ticket is still printing.
+ */
+export function receiptPages(
+  ticket: OrderTicket,
+  reprint: boolean,
+  customerCopy = false,
+): readonly PrepTicketLayout[] {
+  const prep = receiptLayout(ticket, reprint);
+  return customerCopy
+    ? [customerCopyLayout(parseTicket(ticket)), prep]
+    : [prep];
+}
+
+/** The paper one job needs: every page shares the tallest page's size. */
+export function receiptHeightMm(
+  ticket: OrderTicket,
+  reprint: boolean,
+  customerCopy = false,
+): number {
+  return Math.max(
+    ...receiptPages(ticket, reprint, customerCopy).map((page) => page.heightMm),
+  );
+}
+
+/**
+ * Embedded configured font and shared HTML/PDF geometry: the prep ticket, and
+ * with a customer copy a slip page before it, each cut off by the printer.
+ */
 export async function receiptPdf(
   ticket: OrderTicket,
   reprint: boolean,
   font: string,
   heightMm: number,
+  customerCopy = false,
 ): Promise<Buffer> {
-  const layout = receiptLayout(ticket, reprint);
-  if (!Number.isFinite(heightMm) || heightMm < layout.heightMm)
+  const pages = receiptPages(ticket, reprint, customerCopy);
+  if (
+    !Number.isFinite(heightMm) ||
+    heightMm < receiptHeightMm(ticket, reprint, customerCopy)
+  )
     throw new Error('Paper is too short for this ticket.');
+  const size: [number, number] = [72 * mm, heightMm * mm];
   const doc = new PDFDocument({
-    size: [72 * mm, heightMm * mm],
+    size,
     margin: 0,
     font,
     compress: true,
-    info: { Title: 'Prep ticket' },
+    info: {
+      Title: customerCopy ? 'Customer copy and prep ticket' : 'Prep ticket',
+    },
   });
   const chunks: Buffer[] = [];
   const finished = new Promise<Buffer>((resolve, reject) => {
@@ -40,7 +79,16 @@ export async function receiptPdf(
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
   });
-  for (const node of layout.nodes) {
+  pages.forEach((page, i) => {
+    if (i) doc.addPage({ size, margin: 0 });
+    draw(doc, page.nodes);
+  });
+  doc.end();
+  return finished;
+}
+
+function draw(doc: PDFKit.PDFDocument, nodes: readonly ReceiptNode[]) {
+  for (const node of nodes) {
     doc.save();
     if (node.kind === 'box') {
       if (!node.width)
@@ -84,8 +132,6 @@ export async function receiptPdf(
     }
     doc.restore();
   }
-  doc.end();
-  return finished;
 }
 
 export const accessSlipHeightMm = 60;

@@ -9,10 +9,12 @@ import {
   parseTicket,
   sampleTicket,
   tacosByProtein,
+  toppingNote,
   totalTacos,
 } from './ticket';
 import {
   assertPrintable,
+  customerCopyLayout,
   formatTicket,
   localTicketTime,
   maxTicketLines,
@@ -146,6 +148,70 @@ describe('structured immutable tickets', () => {
     },
   ])('rejects malformed plate values %j', (extra) => {
     expect(() => parseTicket(input([{ ...simple, ...extra }]))).toThrow();
+  });
+
+  it('keeps toppings left off a line, in a fixed order, and only when there are some', () => {
+    const t = parseTicket(
+      input([
+        {
+          lines: [
+            { protein: 'Asada', quantity: 2 },
+            { protein: 'Asada', quantity: 1, without: ['Onion', 'Cilantro'] },
+            { protein: 'Chicken', quantity: 1, without: [] },
+          ],
+          sides: [],
+        },
+      ]),
+    );
+    const [plain, noted, empty] = t.plates[0].lines;
+    expect('without' in plain).toBe(false);
+    expect(noted.without).toEqual(['Cilantro', 'Onion']);
+    expect(Object.isFrozen(noted.without)).toBe(true);
+    // An empty list is the same as every topping, so it is not stored.
+    expect('without' in empty).toBe(false);
+    for (const without of ['Onion', [''], ['Onion', 'Onion'], [7]])
+      expect(() =>
+        parseTicket(
+          input([
+            { lines: [{ protein: 'Asada', quantity: 1, without }], sides: [] },
+          ]),
+        ),
+      ).toThrow('Invalid toppings');
+    // The same protein with the same toppings must be one line.
+    expect(() =>
+      parseTicket(
+        input([
+          {
+            lines: [
+              { protein: 'Asada', quantity: 1, without: ['Onion'] },
+              { protein: 'Asada', quantity: 2, without: ['Onion'] },
+            ],
+            sides: [],
+          },
+        ]),
+      ),
+    ).toThrow('only once per plate');
+    // A retired topping name still parses and prints.
+    expect(
+      parseTicket(
+        input([
+          {
+            lines: [{ protein: 'Asada', quantity: 1, without: ['Radish'] }],
+            sides: [],
+          },
+        ]),
+      ).plates[0].lines[0].without,
+    ).toEqual(['Radish']);
+  });
+
+  it('describes left-off toppings as exceptions, or Plain when none are left', () => {
+    expect(toppingNote()).toBe('');
+    expect(toppingNote([])).toBe('');
+    expect(toppingNote(['Onion'])).toBe('No onion');
+    expect(toppingNote(['Cilantro', 'Cabbage'])).toBe(
+      'No cilantro, no cabbage',
+    );
+    expect(toppingNote(['Cilantro', 'Cabbage', 'Onion'])).toBe('Plain');
   });
 
   it('accepts names that are not on the seeded menu, so retired and new choices parse', () => {
@@ -357,6 +423,77 @@ describe('prep-ticket layouts', () => {
     ).toBe(false);
   });
 
+  it('prints each line’s toppings under its protein, exceptions louder than CON TODO', () => {
+    const t = parseTicket(
+      input([
+        {
+          lines: [
+            { protein: 'Asada', quantity: 2 },
+            { protein: 'Asada', quantity: 1, without: ['Onion'] },
+            {
+              protein: 'Chicken',
+              quantity: 1,
+              without: ['Cilantro', 'Cabbage', 'Onion'],
+            },
+          ],
+          sides: [],
+        },
+      ]),
+    );
+    expect(ticketText(t)).toContain(
+      '2 x Asada - CON TODO\n1 x Asada - NO ONION\n1 x Chicken - PLAIN',
+    );
+    const texts = prepTicketLayout(t).nodes.flatMap((n) =>
+      n.kind === 'text' ? [n] : [],
+    );
+    const at = (value: string) => texts.find((n) => n.text === value)!;
+    const asadas = texts.filter((n) => n.text === 'ASADA');
+    expect(asadas).toHaveLength(2);
+    // Each note sits under its own protein and above the next line.
+    expect(at('CON TODO').y).toBeGreaterThan(asadas[0].y);
+    expect(at('CON TODO').y).toBeLessThan(asadas[1].y);
+    expect(at('NO ONION').y).toBeGreaterThan(asadas[1].y);
+    expect(at('NO ONION').y).toBeLessThan(at('CHICKEN').y);
+    // The default is quieter: smaller and regular weight.
+    expect(at('CON TODO').bold).toBe(false);
+    expect(at('NO ONION').bold).toBe(true);
+    expect(at('CON TODO').size).toBeLessThan(at('NO ONION').size);
+    expect(at('PLAIN').y).toBeGreaterThan(at('CHICKEN').y);
+    // The tally line counts proteins, whatever their toppings.
+    expect(ticketText(t)).toContain('3 ASADA, 1 CHICKEN');
+  });
+
+  it('lays out a customer copy with the number, name and totals but never the build', () => {
+    const named = parseTicket({
+      ...input([
+        simple,
+        { lines: [{ protein: 'Chicken', quantity: 2 }], sides: ['Rice'] },
+      ]),
+      customerName: 'Maria',
+      displayName: 'Maria',
+    });
+    const texts = customerCopyLayout(named).nodes.flatMap((n) =>
+      n.kind === 'text' ? [n.text] : [],
+    );
+    expect(texts).toEqual(
+      expect.arrayContaining([
+        'CUSTOMER COPY',
+        '#0043',
+        'MARIA',
+        '3 TACOS · 2 PLATES',
+      ]),
+    );
+    expect(texts.join(' ')).not.toMatch(/ASADA|CHICKEN|RICE|REPRINT/);
+    // Without a name the number is the only identity, and one plate is not mentioned.
+    const plain = customerCopyLayout(parseTicket(input()));
+    const plainTexts = plain.nodes.flatMap((n) =>
+      n.kind === 'text' ? [n.text] : [],
+    );
+    expect(plainTexts).toContain('1 TACO');
+    expect(plainTexts.join(' ')).not.toMatch(/PLATE|ORDER #/);
+    expect(plain.heightMm).toBeLessThan(prepTicketLayout(ticket).heightMm);
+  });
+
   it('draws an inverse bar for each plate of a multi-plate order', () => {
     const layout = prepTicketLayout(ticket);
     const bars = layout.nodes.filter(
@@ -445,11 +582,13 @@ describe('prep-ticket layouts', () => {
   it('prints the largest order the limits allow, with reprint space', () => {
     const long = (prefix: string, i: number) =>
       `${prefix} ${i}`.padEnd(40, 'x');
-    // 20 plates and 30 lines with 40-character names and two long sides each.
+    // 20 plates and 30 lines with 40-character names, two long sides each and
+    // the longest topping note on every line.
     const plates = Array.from({ length: maxPlates }, (_, i) => ({
       lines: Array.from({ length: i < 10 ? 2 : 1 }, (_, j) => ({
         protein: long('Protein', j),
         quantity: i === 0 && j === 0 ? 50 : 1,
+        without: ['Cilantro', 'Cabbage'],
       })),
       sides: [long('Side', 0), long('Side', 1)],
     }));

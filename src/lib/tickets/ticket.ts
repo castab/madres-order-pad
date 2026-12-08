@@ -8,9 +8,17 @@ export const maxPlates = 20;
 export const maxLines = 30;
 export const maxTacos = 100;
 export const maxQuantity = 50;
+/** Every taco comes with these unless its line leaves some off, in this order. */
+export const toppings: readonly string[] = Object.freeze([
+  'Cilantro',
+  'Cabbage',
+  'Onion',
+]);
 export interface TacoLine {
   readonly protein: Protein;
   readonly quantity: number;
+  /** Toppings left off these tacos; absent when they have every topping. */
+  readonly without?: readonly string[];
 }
 /** Tacos served together; sides modify the whole plate, not single tacos. */
 export interface Plate {
@@ -79,6 +87,45 @@ export function tacosByProtein(
   return [...counts].map(([protein, count]) => ({ protein, count }));
 }
 
+/** Toppings in their fixed order; names no longer offered keep theirs, last. */
+export function sortToppings(names: readonly string[]): string[] {
+  const rank = (name: string) => {
+    const index = toppings.indexOf(name);
+    return index < 0 ? toppings.length : index;
+  };
+  return [...names].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+/** What the grill needs to know: "" for every topping, "Plain" or "No onion". */
+export function toppingNote(without: readonly string[] = []): string {
+  if (!without.length) return '';
+  if (toppings.every((name) => without.includes(name))) return 'Plain';
+  return without
+    .map((name, i) => `${i ? 'no' : 'No'} ${name.toLowerCase()}`)
+    .join(', ');
+}
+
+/** Lines are the same tacos when protein and left-off toppings match. */
+export function lineKey(line: Pick<TacoLine, 'protein' | 'without'>): string {
+  return [line.protein, ...(line.without ?? [])].join('\u0000');
+}
+
+function parseWithout(value: unknown): readonly string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > maxChoicesPerCategory)
+    throw new Error('Invalid toppings.');
+  const names = Array.from(value, (name: unknown) => {
+    try {
+      return parseChoiceName(name, 'Topping');
+    } catch {
+      throw new Error('Invalid toppings.');
+    }
+  });
+  if (new Set(names).size !== names.length)
+    throw new Error('Invalid toppings.');
+  return names.length ? Object.freeze(sortToppings(names)) : undefined;
+}
+
 function parseQuantity(value: unknown): number {
   if (
     !Number.isInteger(value) ||
@@ -106,7 +153,12 @@ export function parseLine(value: unknown, partial = false): LineEditor {
       throw new Error('Choose a protein.');
     }
   }
-  return Object.freeze({ protein, quantity: parseQuantity(raw.quantity) });
+  const quantity = parseQuantity(raw.quantity);
+  if (partial) return Object.freeze({ protein, quantity });
+  const without = parseWithout(raw.without);
+  return Object.freeze(
+    without ? { protein, quantity, without } : { protein, quantity },
+  );
 }
 
 /**
@@ -124,8 +176,10 @@ export function parsePlate(value: unknown, partial = false): Plate {
   )
     throw new Error('Add at least one taco to each plate.');
   const lines = Array.from(raw.lines, (line: unknown) => parseLine(line));
-  if (new Set(lines.map((l) => l.protein)).size !== lines.length)
-    throw new Error('Each protein can appear only once per plate.');
+  if (new Set(lines.map(lineKey)).size !== lines.length)
+    throw new Error(
+      'Each protein and toppings combination can appear only once per plate.',
+    );
   if (!Array.isArray(raw.sides) || raw.sides.length > maxChoicesPerCategory)
     throw new Error('Invalid sides.');
   const sides = Array.from(raw.sides, (side: unknown) => {

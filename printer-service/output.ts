@@ -17,7 +17,11 @@ export interface PrintOutput {
   readonly queue: string;
   check(): Promise<unknown>;
   waitUntilIdle(): Promise<void>;
-  prepare(heightMm: number): Promise<{
+  /** `cutPages`: the job has more than one page and each must be cut off. */
+  prepare(
+    heightMm: number,
+    cutPages?: boolean,
+  ): Promise<{
     media: string;
     heightMm: number;
     jobOptions: string[];

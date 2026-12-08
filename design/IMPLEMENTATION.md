@@ -8,11 +8,11 @@ Staff take each customer's order on a phone or tablet, the station prints a prep
 
 - An **order** is 1–20 **plates**. A new order starts with one empty plate, and an order with one plate never mentions plates anywhere: not in the builder, not on the ticket, not in the queue.
 - A **plate** holds **taco lines** and its own **sides**. Plates exist so one ticket can say "these 2 tacos go together with onions, these 3 go on another plate with nothing".
-- A **taco line** is one protein and a quantity of 1–50. A protein appears at most once per plate: adding more of a protein the plate already has adds to that line. Lines on different plates never merge.
+- A **taco line** is one protein, the toppings left off (`without`, omitted when none) and a quantity of 1–50. A protein and topping combination appears at most once per plate: adding more of it adds to that line, and the same protein with different toppings is another line. Lines on different plates never merge.
 - **Proteins** come from the menu (seeded Asada, Chicken, Chorizo, Adobada). Exactly one per line; nothing is preselected.
 - **Sides** come from the menu (seeded Grilled onions, Grilled peppers). Any combination, including none, per plate. Sides modify the whole plate, never an individual taco.
-- **No toppings.** Customers top their own tacos at the salsa bar.
-- An order holds at most 30 taco lines and 100 tacos, and every printed plate has at least one taco. Empty plates are dropped when printing. The ticket must also fit the receipt limits (240 text lines, 2000 mm, with REPRINT space reserved).
+- **Toppings** are fixed in code: Cilantro, Cabbage and Onion, which every taco gets by default. Tickets store only exceptions. Every printed line says what to do: a small, regular-weight `CON TODO` (`defaultToppings` in `format.ts`) for the default, or a larger bold exception in English: `NO ONION`, `NO CILANTRO, NO CABBAGE`, or `PLAIN` when all three are left off. Exceptions name what to leave off rather than listing what goes on, so the cook never has to compare against the full three. The builder and the queue show only exceptions. Names in `without` are checked for shape only, so a topping retired later still parses.
+- An order holds at most 30 taco lines and 100 tacos, and every printed plate has at least one taco. Empty plates are dropped when printing. The ticket must also fit the receipt limits (300 text lines, 2000 mm, with REPRINT space reserved).
 - Lines print in menu order within each plate, and sides in menu order. Plates print in the order they were made.
 - Moving a line to another plate merges it with that plate's line of the same protein, and the tacos take that plate's sides.
 - **Customer name** is optional (≤ 80 printable characters). A blank name becomes **Order #0043**, from the number the service assigns at print. Before printing, the builder says “Left blank, the ticket uses the order number.” There are no themed or generated names.
@@ -32,13 +32,13 @@ interface OrderDraft {
 }
 ```
 
-The draft editor holds the line being built for the **active plate**. Sides are not part of the editor: tapping a side changes the active plate immediately. `prepareDraftForPrint` includes a complete editor line in its plate (replacing the original when editing) and drops empty plates. `selectPlate` first saves a complete new line to the plate it was built for, so switching plates never loses or moves it.
+The builder no longer uses the draft editor: `addTaco` adds one taco of a protein straight to the **active plate** (merging with its line), and `changeLineQuantity` steps a saved line between 1 and 50. Sides change the active plate immediately too. `editor` and `editing` stay in the draft shape so older saved drafts still parse: `addTaco` saves a complete editor line before adding (and drops an unfinished edit), and `prepareDraftForPrint` still includes a complete editor line and drops empty plates.
 
 ## Taco tally
 
 Totals come first, breakdowns on request.
 
-- **This order:** tacos in the draft, counting a chosen line that isn't added yet (Print includes it), plus “· N plates” when there is more than one. It is the page's `aria-live` total.
+- **This order:** tacos in the draft, plus “· N plates” when there is more than one. It is the page's `aria-live` total.
 - **Today:** tacos the station has sent since 04:00 host-local time (`GET /api/tally`), so a late night stays on one day. It counts each order once, from its `submitted` event; reprints, Done and Undo never change it. It refreshes every 10 seconds and after each accepted print, shows “—” while unavailable and never blocks ordering.
 - Each total is a button (`aria-expanded`) that opens a row of per-protein chips beneath the bar, largest first. Only one breakdown is open at a time, and the choice is transient view state.
 
@@ -55,14 +55,15 @@ Reprints add the inverse **REPRINT** banner at the top. Physical output must be 
 
 ## Order builder (`src/routes/+page.svelte`)
 
-Top to bottom on a phone: header (order number or **New order**, reprint, access menu), the sticky **tally bar**, the name field and **Tacos on this order**, the editor, and the footer actions.
+Top to bottom on a phone: header (order number or **New order**, reprint, access menu), the sticky **tally bar**, the editor, **Tacos on this order**, the name field, Order tools and the footer actions. Below 760 px the page renders the order list and then the name field inside the editor pane, after the protein buttons, so tapping proteins never pushes them down; from 760 px both render in the order panel, the name field last. The name is the final step before printing at every size. Its first letter is capitalized as it is typed (and phone keyboards start with Shift on); the rest is kept as typed. It moves in the DOM rather than with CSS, so reading and focus order match the screen.
 
-- **Plate strip:** pill buttons `Plate 1 · 2`, `Plate 2 · 3` (`aria-pressed` on the active plate) and **+ New plate**, which is disabled until the current plate has tacos. With one plate only **+ New plate** shows.
+- **Plate strip:** pill buttons `Plate 1 · 2`, `Plate 2 · 3` (`aria-pressed` on the active plate) at the top of the card, shown only once there are two or more plates.
+- **Toppings:** above the proteins, under “Toppings” with “Every taco gets all three” (or, in red, “Next taco: no onion”). Three `aria-pressed` toggles that are on by default (light, ✓) and turn red and struck through (✕) when left off, plus **All toppings**, disabled while all three are on. The choice applies to the next protein tapped only, then resets to all three (it is kept if that tap is refused, and also resets for each new order), so an exception never carries onto tacos it wasn’t meant for; more of the same exception come from its line’s **+**. It is view state, not saved in the draft. 2 columns, 4 at 1100 px.
+- **Protein:** large buttons, 2 columns (4 at 1100 px and wider), at least 64 px tall, under “Protein · Each tap adds one taco”. Each tap adds one taco, with the toppings row's exceptions, to the active plate (merging with the line that has the same toppings); a brown badge (hidden from screen readers, so the accessible name stays the protein) shows that protein's count on the plate. A protein is disabled at 50 on the plate, or when the order has 30 lines and the protein is not on the plate yet. Off-menu proteins already on the active plate stay listed.
 - **Sides:** “Sides” (or “Sides for plate 2”) with “Optional · whole plate”, two-column multi-select toggles that fill brown when chosen.
-- **Protein:** large single-select toggles, 2 columns (4 at 1100 px and wider), at least 64 px tall.
-- **How many:** − / count / + from 1 to 50.
-- **Footer:** **Clear** / **Cancel edit**, **Add tacos** / **Save line**, and **Print order · N tacos**.
-- **Tacos on this order:** lines grouped under each plate's heading and sides. Tap a line to edit it; with two or more plates each line has a **Move…** select, and each plate a remove button that asks first when the plate has tacos. A saved line can't be opened while a new one is half-built. Names no longer on the menu keep a “ · off menu” suffix.
+- **+ New plate:** a full-width dashed button under the sides, disabled until the current plate has tacos.
+- **Footer:** a **Customer copy** checkbox (“Also prints a slip with the order number and name”), off by default and cleared after each accepted print, then **Print order · N tacos**. The box applies to reprints too. A customer copy is the first page of the same job, partially cut off before the prep ticket prints, so staff can hand it over at once: shop name, `CUSTOMER COPY` and the time, the large number, the name, the taco and plate count, and “Keep this slip to pick up your order”; never the build.
+- **Tacos on this order:** lines grouped under each plate's heading and sides. Each line shows the protein with any exception in red beneath it (“No onion”), a **−** / count / **+** stepper (1–50, labelled “One fewer Asada” and “One more Asada, no onion”, with “ on plate 2” when there are several) and a remove button; each plate has a remove button that asks first when the plate has tacos. Names no longer on the menu keep a “ · off menu” suffix.
 
 ### Responsive layout
 
