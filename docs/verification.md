@@ -4,6 +4,10 @@ A dated log of automated check results and owner-reported hardware evidence, **n
 
 Fiona's Order Pad's own log, from before the fork, stays in that repository. Its hardware results are about the same station and printer, not about Madres tickets.
 
+## Owner report: printed on paper — 2026-12-07
+
+The owner reported that printing on paper was verified and successful on the station's Star TSP143IIIU with `v0.1.0-local.4` in CUPS mode, and that the app overall was a success. The report gave no detail on individual items of the acceptance checklist in [linux-printing.md](linux-printing.md), on reprints or access-code slips, or on printing back to back with Fiona's Order Pad, so those are not recorded here.
+
 ## The reset starts the taco tally over too — 2026-12-06
 
 `reset-numbers` now also starts the **Today** tally at 0: the tally counts only `submitted` events after the reset mark it already records, so no migration was needed. `npm run test:postgres`: 43 passed (one new test: the tally drops to 0 at a reset and counts the next order). `npm run check` 0 errors and 0 warnings; `npm test`: all 411 passed in a Linux container, which built `v0.1.0-local.4`. Installed on the station through `madres-order-pad-ops apply` (backup first, no migration). The owner's earlier `reset-numbers` had already set the mark, so the station's three earlier orders stopped counting toward the tally and none count after it; both services were active afterwards.
