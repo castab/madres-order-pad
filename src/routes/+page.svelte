@@ -1,0 +1,1479 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { fetchTrackingEnabled } from '#lib/orders/features.js';
+  import { formatTicket } from '#lib/tickets/format.js';
+  import { cleanCustomerName } from '#lib/tickets/ticket.js';
+  import {
+    maxPlates,
+    maxQuantity,
+    totalTacos,
+    draftTacos,
+    draftTacosByProtein,
+    orderByMenu,
+    cancelLine,
+    editLine,
+    editUnchanged,
+    removeLine as removeDraftLine,
+    commitLine,
+    addPlate as addDraftPlate,
+    selectPlate as selectDraftPlate,
+    removePlate as removeDraftPlate,
+    moveLine as moveDraftLine,
+    togglePlateSide,
+    draftTicket,
+    hasPendingLine,
+    prepareDraftForPrint,
+    type OrderDraft,
+    type LineEditor,
+    type Plate,
+  } from '#lib/tickets/order.js';
+  import { fetchTally } from '#lib/orders/tally-client.js';
+  import type { ProteinCount, Tally } from '#lib/orders/tally.js';
+  import {
+    menuNames,
+    onMenu,
+    type ChoiceCategory,
+    type Menu,
+  } from '#lib/tickets/menu.js';
+  import { fetchMenu } from '#lib/menu/client.js';
+  import { holdUpdates } from '#lib/app-update.js';
+  import AccessMenu from '#lib/auth/AccessMenu.svelte';
+  import { sessionExpiry } from '#lib/auth/session-context.js';
+  import { PrintSession, type SessionState } from '#lib/printing/session.js';
+  import { DatabaseTicketStore } from '#lib/storage/ticket-store.js';
+  import {
+    LinuxCupsPrinter,
+    linuxPrinterStatus,
+    type LinuxPrinterStatus,
+  } from '#lib/printing/adapters/linux-cups.js';
+
+  const expiresAt = sessionExpiry();
+  let trackingEnabled = $state(false);
+  let mounted = false;
+  let store: DatabaseTicketStore | undefined;
+  let featuresCheck: Promise<void> | undefined;
+  let featuresController: AbortController | undefined;
+  let toolsOpen = $state(false);
+  let toast = $state<{
+    title: string;
+    detail: string;
+    error: boolean;
+    canReprint: boolean;
+  }>();
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let viewState = $state<SessionState>({ phase: 'loading', attempts: [] });
+  let session: PrintSession;
+  let sending = $state(false);
+  let checkingPrinter = $state(false);
+  let printerStatus = $state<LinuxPrinterStatus>({
+    ready: false,
+    message: 'Checking the server’s USB printer…',
+  });
+  let outputConfirmed = $state(false);
+  let formError = $state('');
+  let online = $state(true);
+  let healthRunning = $state(false);
+  let connectionCheck: (() => Promise<void>) | undefined;
+  let offlineStatus = $state('Checking offline availability…');
+  let previewTimestamp = $state(new Date().toISOString());
+  let menu = $state<Menu>();
+  let menuRequest = 0;
+  const printer = new LinuxCupsPrinter();
+  const draft = $derived(viewState.draft);
+  const last = $derived(viewState.attempts.at(-1));
+  const lastPdf = $derived(
+    [...viewState.attempts]
+      .reverse()
+      .find(
+        (attempt) =>
+          attempt.mode === 'linux-cups' &&
+          attempt.result?.status === 'accepted' &&
+          attempt.result.simulated,
+      ),
+  );
+  const working = $derived(
+    sending || ['saving', 'printing', 'handoff'].includes(viewState.phase),
+  );
+  // A send or unacknowledged outcome must never be interrupted by an update reload.
+  $effect(() => {
+    if (
+      working ||
+      viewState.savingDraft ||
+      needsConfirmation ||
+      viewState.phase === 'loading' ||
+      viewState.phase === 'blocked'
+    )
+      return holdUpdates();
+  });
+  const editable = $derived(
+    viewState.phase === 'ready' &&
+      !working &&
+      !!draft &&
+      !draft.submittedTicketId,
+  );
+  const unfinished = $derived(!!draft && hasPendingLine(draft));
+  const editorComplete = $derived(!!draft?.editor.protein);
+  const needsConfirmation = $derived(
+    last?.result?.status === 'outcome-unknown',
+  );
+  const prepared = $derived.by(() => {
+    if (!draft || draft.submittedTicketId) return undefined;
+    try {
+      return prepareDraftForPrint(draft);
+    } catch {
+      return undefined;
+    }
+  });
+  const printProblem = $derived.by(() => {
+    if (!draft || draft.submittedTicketId) return '';
+    try {
+      prepareDraftForPrint(draft);
+      return '';
+    } catch (error) {
+      return (error as Error).message;
+    }
+  });
+  const canSend = $derived(
+    viewState.phase === 'ready' &&
+      !working &&
+      !checkingPrinter &&
+      printerStatus.ready &&
+      (!needsConfirmation || outputConfirmed),
+  );
+  const draftPreview = $derived.by(() => {
+    if (!prepared) return undefined;
+    try {
+      return draftTicket(
+        prepared,
+        'Draft preview',
+        previewTimestamp,
+        prepared.reference ?? '0001',
+      );
+    } catch {
+      return undefined;
+    }
+  });
+  const preview = $derived(
+    draftPreview
+      ? formatTicket(draftPreview).map((line) =>
+          !prepared?.reference && line.role === 'reference'
+            ? { ...line, text: 'ORDER — Assigned when printed' }
+            : !prepared?.reference &&
+                !prepared?.name.trim() &&
+                line.role === 'name'
+              ? { ...line, text: 'Assigned when printed' }
+              : line,
+        )
+      : [],
+  );
+  const lastPreview = $derived(
+    viewState.ticket
+      ? formatTicket(viewState.ticket, last?.reprint ?? false)
+      : [],
+  );
+  const tacoCount = $derived(prepared ? totalTacos(prepared.plates) : 0);
+  const plates = $derived(draft?.plates ?? []);
+  const multiPlate = $derived(plates.length > 1);
+  const activePlate = $derived(draft?.plates[draft.activePlate]);
+  const lineCount = $derived(plates.reduce((n, p) => n + p.lines.length, 0));
+  const hasLines = $derived(lineCount > 0);
+  const orderTacos = $derived(draft ? draftTacos(draft) : 0);
+  const orderPlates = $derived(
+    plates.filter(
+      (plate, index) =>
+        plate.lines.length ||
+        (index === draft?.activePlate &&
+          draft.editing === undefined &&
+          !!draft.editor.protein),
+    ).length,
+  );
+
+  const editing = $derived(draft?.editing !== undefined);
+  const full = $derived(!editing && lineCount >= 30);
+  const unchangedEdit = $derived(!!draft && editUnchanged(draft));
+  const canSave = $derived(
+    editable && editorComplete && !full && !unchangedEdit,
+  );
+  const canAddPlate = $derived(
+    editable &&
+      !editing &&
+      plates.length < maxPlates &&
+      (!!activePlate?.lines.length || !!draft?.editor.protein),
+  );
+  const fallbackName = $derived(
+    draft?.submittedTicketId && draft.reference
+      ? `Order #${draft.reference}`
+      : 'Assigned when printed',
+  );
+  const recoveryNeeded = $derived(
+    !!viewState.notice ||
+      !!formError ||
+      (!!last?.result && last.result.status !== 'accepted'),
+  );
+  const problem = $derived(
+    draft && !draft.submittedTicketId && !working
+      ? unfinished || hasLines
+        ? printProblem || (full ? '30 taco lines is the most per order.' : '')
+        : ''
+      : '',
+  );
+  /** Current menu names, then any still selected that were taken off the menu. */
+  function choices(category: ChoiceCategory, selected: readonly string[]) {
+    if (!menu) return [];
+    return [
+      ...menuNames(menu, category).map((name) => ({ name, offMenu: false })),
+      ...selected
+        .filter((name) => !onMenu(menu!, category, name))
+        .map((name) => ({ name, offMenu: true })),
+    ];
+  }
+  const proteinChoices = $derived(
+    choices('protein', draft?.editor.protein ? [draft.editor.protein] : []),
+  );
+  const sideChoices = $derived(choices('side', activePlate?.sides ?? []));
+  const menuMissing = (category: string) =>
+    menu
+      ? `No ${category} on the menu. Add some from the admin page.`
+      : 'Loading the menu…';
+  const plural = (n: number, word: string) =>
+    `${n} ${word}${n === 1 ? '' : 's'}`;
+  const sidesText = (plate: Plate) => plate.sides.join(' + ') || 'No sides';
+
+  // Taco tally: totals first, the per-protein breakdown on request.
+  let today = $state<Tally>();
+  let tallyOpen = $state<'order' | 'today'>();
+  let tallyRequest = 0;
+  /** Menu order first, then names no longer on the menu, largest first. */
+  function inMenuOrder(counts: readonly ProteinCount[]) {
+    const names = menu ? menuNames(menu, 'protein') : [];
+    const rank = (name: string) => {
+      const index = names.indexOf(name);
+      return index < 0 ? names.length : index;
+    };
+    return [...counts].sort(
+      (a, b) => rank(a.protein) - rank(b.protein) || b.count - a.count,
+    );
+  }
+  const tallyCounts = $derived(
+    tallyOpen === 'today'
+      ? inMenuOrder(today?.byProtein ?? [])
+      : inMenuOrder(draft ? draftTacosByProtein(draft) : []),
+  );
+  /** The station tally never blocks ordering; a failed read just shows a dash. */
+  async function refreshTally() {
+    const request = ++tallyRequest;
+    try {
+      const next = await fetchTally();
+      if (request === tallyRequest) today = next;
+    } catch {
+      if (request === tallyRequest) today = undefined;
+    }
+  }
+  function toggleTally(which: 'order' | 'today') {
+    tallyOpen = tallyOpen === which ? undefined : which;
+    if (tallyOpen === 'today') void refreshTally();
+  }
+
+  onMount(() => {
+    const updateOnline = () => {
+      online = navigator.onLine;
+      if (!online && mounted) session?.block();
+      else void connectionCheck?.();
+    };
+    updateOnline();
+    window.addEventListener('online', updateOnline);
+    window.addEventListener('offline', updateOnline);
+    let cancelled = false;
+    mounted = true;
+    store = new DatabaseTicketStore();
+    session = new PrintSession(store, (next) => {
+      viewState = next;
+    });
+    void session.initialize();
+    connectionCheck = async () => {
+      if (cancelled || healthRunning || working) return;
+      const recovering = viewState.phase === 'blocked' && !viewState.conflict;
+      if (viewState.phase !== 'ready' && !recovering) return;
+      healthRunning = true;
+      try {
+        const menuRevision = await store!.check();
+        if (!cancelled && (!menu || menuRevision !== menu.revision))
+          await refreshMenu();
+        if (recovering && !cancelled) {
+          await session.recover();
+          if (!cancelled && viewState.phase === 'ready') void checkPrinter();
+        }
+      } catch {
+        if (!cancelled && !recovering) session.block();
+      } finally {
+        healthRunning = false;
+      }
+    };
+    // Throttled background ticks during device sleep must not block the station.
+    const healthTimer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void connectionCheck?.();
+    }, 5000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void connectionCheck?.();
+    };
+    const onShow = () => void connectionCheck?.();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', onShow);
+    void checkPrinter();
+    void refreshTally();
+    const tallyTimer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void refreshTally();
+    }, 10000);
+    // A failed first read is retried by the connection check, which blocks when it fails too.
+    void refreshMenu().catch(() => void connectionCheck?.());
+    const checkCache = async () => {
+      try {
+        const names = await caches.keys();
+        if (!cancelled)
+          offlineStatus = names.some((name) => name.startsWith('order-pad-'))
+            ? 'App assets cached · app host and database connection required'
+            : 'App assets not cached yet';
+      } catch {
+        if (!cancelled)
+          offlineStatus = 'Offline cache unavailable in this browser';
+      }
+    };
+    void checkCache();
+    if ('serviceWorker' in navigator)
+      void navigator.serviceWorker.ready.then(checkCache);
+    return () => {
+      cancelled = true;
+      mounted = false;
+      featuresController?.abort();
+      clearTimeout(toastTimer);
+      clearInterval(healthTimer);
+      clearInterval(tallyTimer);
+      connectionCheck = undefined;
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', onShow);
+      window.removeEventListener('online', updateOnline);
+      window.removeEventListener('offline', updateOnline);
+    };
+  });
+
+  function configureTracking(): Promise<void> {
+    if (featuresCheck) return featuresCheck;
+    if (!store || !mounted) return Promise.resolve();
+    featuresController = new AbortController();
+    featuresCheck = (async () => {
+      try {
+        const enabled = await fetchTrackingEnabled(featuresController!.signal);
+        if (!mounted) return;
+        trackingEnabled = enabled;
+      } catch {
+        // Optional tracking configuration must never block ordinary printing.
+      } finally {
+        featuresCheck = undefined;
+      }
+    })();
+    return featuresCheck;
+  }
+
+  async function checkPrinter() {
+    if (working || checkingPrinter) return;
+    checkingPrinter = true;
+    void configureTracking();
+    printerStatus = {
+      ...printerStatus,
+      message: 'Checking the server’s USB printer…',
+    };
+    printerStatus = await linuxPrinterStatus();
+    checkingPrinter = false;
+  }
+
+  function dismissToast() {
+    clearTimeout(toastTimer);
+    toast = undefined;
+  }
+
+  function showToast(
+    title: string,
+    detail: string,
+    error = false,
+    canReprint = false,
+  ) {
+    dismissToast();
+    toast = { title, detail, error, canReprint };
+    if (!error) toastTimer = setTimeout(dismissToast, 6000);
+  }
+
+  async function reviewPrint() {
+    await tick();
+    document.getElementById('print-recovery')?.focus();
+    document
+      .getElementById('print-recovery')
+      ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+
+  function toggleTools() {
+    toolsOpen = !toolsOpen;
+    if (toolsOpen) void checkPrinter();
+  }
+
+  function changeName(input: HTMLInputElement) {
+    if (!draft) return;
+    const name = cleanCustomerName(
+      Array.from(input.value.replace(/[\p{Cc}\u2028\u2029]/gu, ''))
+        .slice(0, 80)
+        .join(''),
+      false,
+    );
+    input.value = name;
+    changeDraft({ ...draft, name });
+  }
+
+  function changeDraft(next: OrderDraft) {
+    if (!editable) return;
+    formError = '';
+    try {
+      session.updateDraft(next);
+    } catch (error) {
+      formError = (error as Error).message;
+    }
+  }
+
+  /** Only the newest request wins, so a slow reply never replaces a newer menu. */
+  async function refreshMenu() {
+    const request = ++menuRequest;
+    const next = await fetchMenu();
+    if (request === menuRequest) menu = next;
+  }
+
+  function changeEditor(editor: LineEditor) {
+    if (draft) changeDraft({ ...draft, editor });
+  }
+
+  /** Every saved change keeps plates in menu order, as the ticket prints them. */
+  function applyChange(change: (draft: OrderDraft) => OrderDraft) {
+    if (!draft || !editable) return;
+    try {
+      const next = change(draft);
+      changeDraft(menu ? orderByMenu(next, menu) : next);
+    } catch (error) {
+      formError = (error as Error).message;
+    }
+  }
+
+  function changeQuantity(amount: number) {
+    if (!draft || !editable) return;
+    const quantity = draft.editor.quantity + amount;
+    if (quantity < 1 || quantity > maxQuantity) return;
+    changeEditor({ ...draft.editor, quantity });
+  }
+
+  let confirmingPlate = $state<number>();
+  function removePlate(index: number) {
+    if (!draft) return;
+    if (draft.plates[index].lines.length && confirmingPlate !== index) {
+      confirmingPlate = index;
+      return;
+    }
+    confirmingPlate = undefined;
+    applyChange((d) => removeDraftPlate(d, index));
+  }
+
+  async function print(reprint: boolean) {
+    if (
+      !canSend ||
+      (!reprint && (!editable || !prepared)) ||
+      (reprint && !viewState.attempts.length)
+    )
+      return;
+    // A complete new line joins its plate in menu order, like every added line.
+    if (!reprint && draft && !draft.editing && draft.editor.protein)
+      applyChange(commitLine);
+    const confirmed = outputConfirmed;
+    outputConfirmed = false;
+    formError = '';
+    sending = true;
+    dismissToast();
+    const previousAttempt = last?.id;
+    const previousDraft = draft;
+    try {
+      if (reprint) await session.print(printer, true, confirmed);
+      else await session.submit(printer, confirmed);
+      const completed = viewState.attempts.at(-1);
+      const ticket = viewState.ticket;
+      if (viewState.notice) {
+        showToast('Printing needs attention', viewState.notice, true);
+      } else if (
+        completed?.id !== previousAttempt &&
+        completed?.result &&
+        ticket
+      ) {
+        if (completed.result.status === 'accepted') {
+          previewTimestamp = new Date().toISOString();
+          void refreshTally();
+          if (
+            previousDraft !== viewState.draft &&
+            !viewState.draft?.submittedTicketId
+          ) {
+            await tick();
+            resetScroll();
+          }
+          showToast(
+            completed.result.simulated
+              ? `${reprint ? 'Reprint' : 'Order'} #${ticket.reference} saved as PDF`
+              : reprint
+                ? `Reprint of #${ticket.reference} sent`
+                : `Order #${ticket.reference} sent to the printer`,
+            completed.result.simulated
+              ? completed.result.message
+              : reprint
+                ? 'Marked REPRINT on the ticket'
+                : `${ticket.customerName ? `${ticket.customerName} · ` : ''}${plural(totalTacos(ticket.plates), 'taco')}${
+                    ticket.plates.length > 1
+                      ? ` · ${plural(ticket.plates.length, 'plate')}`
+                      : ''
+                  }`,
+            false,
+            !reprint,
+          );
+        } else {
+          showToast(
+            completed.result.status === 'failed'
+              ? 'Order submission failed'
+              : 'Outcome unknown',
+            completed.result.message,
+            true,
+          );
+        }
+      }
+    } catch (error) {
+      formError = (error as Error).message;
+      showToast('Printing needs attention', formError, true);
+    } finally {
+      sending = false;
+    }
+  }
+
+  function resetScroll() {
+    for (const panel of document.querySelectorAll(
+      '.builder-content, .order-panel, .editor-pane',
+    ))
+      panel.scrollTo({ top: 0 });
+  }
+
+  async function startNewOrder() {
+    if (
+      working ||
+      viewState.phase !== 'ready' ||
+      (needsConfirmation && !outputConfirmed)
+    )
+      return;
+    await session.newOrder(outputConfirmed);
+    dismissToast();
+    // Preserve acknowledgment while the latest saved result is still unknown.
+    formError = '';
+    previewTimestamp = new Date().toISOString();
+    await tick();
+    resetScroll();
+  }
+</script>
+
+<svelte:head>
+  <title>Order Pad · Build an order</title>
+  <meta
+    name="description"
+    content="Build taco orders and print preparation tickets."
+  />
+</svelte:head>
+
+{#snippet icon(kind: 'print' | 'trash' | 'check' | 'close')}
+  <svg
+    aria-hidden="true"
+    width="22"
+    height="22"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.75"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+    {#if kind === 'print'}<path
+        d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"
+      />
+    {:else if kind === 'trash'}<path
+        d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"
+      />
+    {:else if kind === 'check'}<path d="M20 6 9 17l-5-5" />
+    {:else}<path d="M18 6 6 18M6 6l12 12" />{/if}
+  </svg>
+{/snippet}
+
+{#snippet receipt(lines: ReturnType<typeof formatTicket>)}
+  <div class="paper">
+    {#each lines as line, index (index)}
+      <div
+        class:heading={line.role === 'heading'}
+        class:reference={line.role === 'reference'}
+        class:reprint={line.role === 'reprint'}
+        class:end={line.role === 'end'}
+      >
+        {line.text || '\u00a0'}
+      </div>
+    {/each}
+  </div>
+{/snippet}
+
+<div class="builder-app">
+  <header class="builder-header">
+    <img
+      class="brand-logo"
+      src="/logo-white.png"
+      alt="Madres Taco Shop"
+      width="117"
+      height="40"
+    />
+    <div class="header-end">
+      <div class="header-order">
+        <span
+          >{draft?.reference ? `Order #${draft.reference}` : 'New order'}</span
+        >
+        <button
+          class="icon-button"
+          aria-label="Reprint last order"
+          title="Reprint last order"
+          onclick={() => print(true)}
+          disabled={!canSend || !viewState.ticket || !viewState.attempts.length}
+          >{@render icon('print')}</button
+        >
+      </div>
+      {#if expiresAt()}<AccessMenu expiresAt={expiresAt()!} />{/if}
+    </div>
+  </header>
+
+  <section class="tally-bar" aria-label="Taco tally">
+    <button
+      class="tally-total"
+      aria-expanded={tallyOpen === 'order'}
+      aria-controls="tally-breakdown"
+      onclick={() => toggleTally('order')}
+    >
+      <span class="tally-label">This order</span>
+      <span
+        class="tally-figure"
+        aria-live="polite"
+        aria-label="Tacos in this order"
+        ><strong class="tally-number">{orderTacos}</strong>
+        <span class="tally-unit"
+          >{orderTacos === 1 ? 'taco' : 'tacos'}{orderPlates > 1
+            ? ` · ${orderPlates} plates`
+            : ''}</span
+        ></span
+      >
+    </button>
+    <button
+      class="tally-total today"
+      aria-expanded={tallyOpen === 'today'}
+      aria-controls="tally-breakdown"
+      onclick={() => toggleTally('today')}
+    >
+      <span class="tally-label">Today</span>
+      <span class="tally-figure" aria-label="Tacos sent today"
+        ><strong class="tally-number">{today ? today.tacos : '—'}</strong>
+        <span class="tally-unit">sent</span></span
+      >
+    </button>
+    {#if tallyOpen}
+      <div
+        id="tally-breakdown"
+        class="tally-breakdown"
+        role="region"
+        aria-label={tallyOpen === 'order'
+          ? 'This order by protein'
+          : 'Today by protein'}
+      >
+        {#each tallyCounts as { protein, count } (protein)}<span
+            class="tally-chip"><strong>{count}</strong> {protein}</span
+          >{:else}<span class="tally-empty"
+            >{tallyOpen === 'today' && !today
+              ? 'Today’s tally is unavailable right now.'
+              : 'No tacos yet.'}</span
+          >{/each}
+      </div>
+    {/if}
+  </section>
+
+  {#if toast}
+    <div
+      class="print-toast"
+      class:error={toast.error}
+      role={toast.error ? 'alert' : 'status'}
+      aria-live={toast.error ? 'assertive' : 'polite'}
+      aria-label="Print notification"
+    >
+      <span class="toast-icon"
+        >{#if toast.error}<span aria-hidden="true">!</span>{:else}{@render icon(
+            'check',
+          )}{/if}</span
+      >
+      <div class="toast-copy">
+        <strong>{toast.title}</strong><span>{toast.detail}</span>
+      </div>
+      {#if toast.error}<button class="toast-action" onclick={reviewPrint}
+          >Review print</button
+        >
+      {:else if toast.canReprint}<button
+          class="toast-action"
+          onclick={() => print(true)}
+          disabled={!canSend}>Reprint</button
+        >{/if}
+      <button class="icon-button" aria-label="Dismiss" onclick={dismissToast}
+        >{@render icon('close')}</button
+      >
+    </div>
+  {/if}
+
+  <main class="builder-content">
+    <div class="order-panel">
+      {#if printerStatus.mode === 'pdf'}
+        <p role="status">PDF development mode — no physical printing</p>
+      {/if}
+      {#if !checkingPrinter && !printerStatus.ready}
+        <section class="notice error" role="alert">
+          <strong>Printer unavailable</strong>
+          <p>{printerStatus.message}</p>
+          <button class="secondary" onclick={checkPrinter} disabled={working}
+            >Check printer</button
+          >
+        </section>
+      {/if}
+      {#if recoveryNeeded}
+        <section
+          class="notice error recovery"
+          id="print-recovery"
+          tabindex="-1"
+          aria-label="Print recovery"
+        >
+          {#if viewState.notice}<div role="alert">
+              <strong
+                >{viewState.conflict
+                  ? 'Open in another tab'
+                  : 'Database needs attention'}</strong
+              >
+              <p>{viewState.notice}</p>
+            </div>
+            {#if viewState.phase === 'blocked' && !viewState.conflict}
+              <p>
+                {healthRunning
+                  ? 'Reconnecting…'
+                  : 'Reconnecting automatically every few seconds.'}
+              </p>
+              <button
+                class="secondary"
+                onclick={() => void connectionCheck?.()}
+                disabled={healthRunning}>Reconnect now</button
+              >
+            {/if}{/if}
+          {#if formError}<p role="alert">{formError}</p>{/if}
+          {#if last?.result && last.result.status !== 'accepted'}
+            <strong
+              >{last.result.status === 'outcome-unknown'
+                ? printerStatus.mode === 'pdf'
+                  ? 'Outcome unknown · check saved PDFs before continuing'
+                  : 'Outcome unknown · check the printer before continuing'
+                : 'Order submission failed'}</strong
+            >
+            <p>{last.result.message}</p>
+            {#if needsConfirmation}
+              <p>
+                {printerStatus.mode === 'pdf'
+                  ? 'A receipt PDF may have been saved. Check the saved PDFs. Nothing will be resent automatically.'
+                  : 'The ticket may have printed or be queued. Check the output and pending CUPS jobs. Nothing will be resent automatically.'}
+              </p>
+              <label class="output-check"
+                ><input
+                  type="checkbox"
+                  bind:checked={outputConfirmed}
+                  disabled={working}
+                /><span>I checked the output and am ready to continue.</span
+                ></label
+              >
+            {:else}<p>
+                No job was submitted. Resolve the issue, then deliberately
+                reprint or start a new order.
+              </p>{/if}
+            <div class="recovery-actions">
+              <button
+                class="secondary"
+                onclick={() => print(true)}
+                disabled={!canSend}>Reprint saved order</button
+              ><button
+                class="ghost"
+                onclick={startNewOrder}
+                disabled={working ||
+                  viewState.phase !== 'ready' ||
+                  (needsConfirmation && !outputConfirmed)}>New order</button
+              >
+            </div>
+          {/if}
+        </section>
+      {/if}
+
+      {#if draft}
+        <div class="order-heading wide-only">
+          <h2>This order</h2>
+          <span
+            >{hasLines
+              ? `${plural(totalTacos(plates), 'taco')}${multiPlate ? ` · ${plural(plates.length, 'plate')}` : ''}`
+              : 'Nothing saved yet'}</span
+          >
+        </div>
+        <div class="name-field">
+          <label for="order-name">Customer name (optional)</label>
+          <input
+            id="order-name"
+            type="text"
+            autocomplete="off"
+            placeholder={fallbackName}
+            value={draft.name}
+            disabled={!editable}
+            aria-describedby="name-hint"
+            oninput={(event) => changeName(event.currentTarget)}
+          />
+          <p id="name-hint">
+            {draft.submittedTicketId
+              ? `Left blank, the ticket says “${fallbackName}”`
+              : 'Left blank, the ticket uses the order number.'}
+          </p>
+        </div>
+        {#if (hasLines || multiPlate) && !draft.submittedTicketId}
+          <section class="saved-section" aria-labelledby="saved-title">
+            <div class="section-label">
+              <h2 id="saved-title">Tacos on this order</h2>
+              <span>{lineCount} of 30 lines</span>
+            </div>
+            {#each plates as plate, p (p)}
+              <div
+                class="plate-group"
+                class:active={multiPlate && p === draft.activePlate}
+              >
+                {#if multiPlate}
+                  <div class="plate-heading">
+                    <h3>Plate {p + 1}</h3>
+                    <span>{sidesText(plate)}</span>
+                    <button
+                      class="remove-line"
+                      aria-label={`Remove plate ${p + 1}`}
+                      disabled={!editable}
+                      onclick={() => removePlate(p)}
+                      >{@render icon('trash')}</button
+                    >
+                  </div>
+                  {#if confirmingPlate === p}
+                    <div class="plate-confirm" role="alert">
+                      <span
+                        >Remove plate {p + 1} and its {plural(
+                          totalTacos([plate]),
+                          'taco',
+                        )}?</span
+                      >
+                      <button
+                        class="ghost"
+                        onclick={() => (confirmingPlate = undefined)}
+                        >Keep</button
+                      ><button
+                        class="secondary danger"
+                        onclick={() => removePlate(p)}>Remove plate</button
+                      >
+                    </div>
+                  {/if}
+                {:else}
+                  <p class="plate-sides">Sides: {sidesText(plate)}</p>
+                {/if}
+                <ol
+                  class="saved-lines"
+                  aria-label={multiPlate
+                    ? `Plate ${p + 1} tacos`
+                    : 'Order tacos'}
+                >
+                  {#each plate.lines as line, l (line.protein)}
+                    {@const isEditing =
+                      draft.editing?.plate === p && draft.editing.line === l}
+                    {@const where = multiPlate ? ` on plate ${p + 1}` : ''}
+                    <li>
+                      <button
+                        class="saved-line"
+                        class:editing={isEditing}
+                        aria-label={`Edit ${line.quantity} ${line.protein}${where}`}
+                        aria-pressed={isEditing}
+                        disabled={!editable}
+                        onclick={() => applyChange((d) => editLine(d, p, l))}
+                      >
+                        <span class="line-count">{line.quantity}</span><span
+                          class="saved-copy"
+                          ><strong>{line.protein}</strong><span
+                            >{isEditing
+                              ? 'Editing now'
+                              : plural(line.quantity, 'taco')}</span
+                          ></span
+                        >
+                      </button>
+                      {#if multiPlate}
+                        <select
+                          class="move-line"
+                          aria-label={`Move ${line.protein}${where} to another plate`}
+                          disabled={!editable || editing}
+                          onchange={(event) => {
+                            const to = Number(event.currentTarget.value);
+                            event.currentTarget.value = '';
+                            applyChange((d) => moveDraftLine(d, p, l, to));
+                          }}
+                        >
+                          <option value="">Move…</option>
+                          {#each plates as _, t (t)}{#if t !== p}<option
+                                value={t}>Plate {t + 1}</option
+                              >{/if}{/each}
+                        </select>
+                      {/if}
+                      <button
+                        class="remove-line"
+                        aria-label={`Remove ${line.protein}${where}`}
+                        disabled={!editable}
+                        onclick={() =>
+                          applyChange((d) => removeDraftLine(d, p, l))}
+                        >{@render icon('trash')}</button
+                      >
+                    </li>
+                  {:else}
+                    <li class="plate-empty">No tacos on this plate yet</li>
+                  {/each}
+                </ol>
+              </div>
+            {/each}
+          </section>
+        {/if}
+        {#if !hasLines && !multiPlate && !draft.submittedTicketId}
+          <p class="empty-order wide-only">
+            Tacos you add show up here. For a single kind of taco, just press
+            Print order.
+          </p>
+        {/if}
+      {/if}
+    </div>
+    <div class="editor-pane">
+      <div class="editor-inner">
+        {#if draft}
+          <section class="taco-card" aria-labelledby="taco-title">
+            {#if !draft.submittedTicketId}
+              <div class="plate-strip" role="group" aria-label="Plates">
+                {#if multiPlate}{#each plates as plate, p (p)}<button
+                      class="plate-tab"
+                      aria-pressed={p === draft.activePlate}
+                      disabled={!editable || editing}
+                      onclick={() => applyChange((d) => selectDraftPlate(d, p))}
+                      >Plate {p + 1} · {totalTacos([plate])}</button
+                    >{/each}{/if}
+                <button
+                  class="plate-add"
+                  disabled={!canAddPlate}
+                  onclick={() => applyChange(addDraftPlate)}>+ New plate</button
+                >
+              </div>
+              <fieldset disabled={!editable}>
+                <legend
+                  >{multiPlate
+                    ? `Sides for plate ${draft.activePlate + 1}`
+                    : 'Sides'}
+                  <span>Optional · whole plate</span></legend
+                >
+                <div class="side-grid">
+                  {#each sideChoices as { name: side, offMenu } (side)}{@const selected =
+                      !!activePlate?.sides.includes(side)}<button
+                      class="toggle side"
+                      aria-pressed={selected}
+                      onclick={() =>
+                        applyChange((d) =>
+                          togglePlateSide(d, d.activePlate, side),
+                        )}
+                      ><span aria-hidden="true">{selected ? '✓' : '+'}</span
+                      >{side}{#if offMenu}<span class="off-menu"
+                          >{' · off menu'}</span
+                        >{/if}</button
+                    >{:else}{#if !menu}<p class="no-choices">
+                        {menuMissing('sides')}
+                      </p>{/if}{/each}
+                </div>
+              </fieldset>
+              <div class="taco-heading">
+                <h1 id="taco-title">
+                  {editing
+                    ? 'Edit tacos'
+                    : multiPlate
+                      ? `Add tacos to plate ${draft.activePlate + 1}`
+                      : 'Add tacos'}
+                </h1>
+                {#if editing}<span class="badge">Editing</span>{/if}
+              </div>
+              <fieldset disabled={!editable}>
+                <legend>Protein</legend>
+                <div class="protein-grid">
+                  {#each proteinChoices as { name: protein, offMenu } (protein)}<button
+                      class="toggle protein"
+                      aria-pressed={draft.editor.protein === protein}
+                      onclick={() =>
+                        changeEditor({ ...draft!.editor, protein })}
+                      >{protein}{#if offMenu}<span class="off-menu"
+                          >{' · off menu'}</span
+                        >{/if}</button
+                    >{:else}<p class="no-choices">
+                      {menuMissing('proteins')}
+                    </p>{/each}
+                </div>
+              </fieldset>
+              <fieldset disabled={!editable}>
+                <legend>How many</legend>
+                <div
+                  class="quantity-row"
+                  role="group"
+                  aria-label="Taco quantity"
+                >
+                  <button
+                    class="step-button minus"
+                    aria-label="One fewer taco"
+                    disabled={!editable || draft.editor.quantity <= 1}
+                    onclick={() => changeQuantity(-1)}>−</button
+                  >
+                  <span class="quantity-count" aria-label="Quantity"
+                    >{draft.editor.quantity}</span
+                  >
+                  <button
+                    class="step-button plus"
+                    aria-label="One more taco"
+                    disabled={!editable || draft.editor.quantity >= maxQuantity}
+                    onclick={() => changeQuantity(1)}>+</button
+                  >
+                </div>
+              </fieldset>
+            {:else}
+              <h1 id="taco-title">Submitted order</h1>
+              <ol class="submitted-plates" aria-label="Submitted plates">
+                {#each draft.plates as plate, index (index)}<li>
+                    <strong
+                      >{draft.plates.length > 1
+                        ? `Plate ${index + 1} · `
+                        : ''}{plural(totalTacos([plate]), 'taco')} · {sidesText(
+                        plate,
+                      )}</strong
+                    >
+                    <p>
+                      {plate.lines
+                        .map((line) => `${line.quantity} ${line.protein}`)
+                        .join(' + ')}
+                    </p>
+                  </li>{/each}
+              </ol>
+            {/if}
+          </section>
+        {:else}<section class="taco-card">
+            <h1>Your tacos</h1>
+            <p>
+              {viewState.phase === 'blocked'
+                ? 'Your order returns when the database reconnects.'
+                : 'Loading your order…'}
+            </p>
+          </section>{/if}
+
+        <section class="order-tools">
+          <button
+            class="tools-toggle"
+            aria-expanded={toolsOpen}
+            aria-controls="order-tools-panel"
+            onclick={toggleTools}
+            >Order tools <span aria-hidden="true">{toolsOpen ? '−' : '+'}</span
+            ></button
+          >
+          <div id="order-tools-panel" hidden={!toolsOpen}>
+            {#if trackingEnabled}<a class="queue-link" href="/queue/"
+                >On the Grill</a
+              >{/if}
+
+            <section aria-labelledby="usb-title" class="tools-card">
+              <h2 id="usb-title">Printer settings</h2>
+              <p>
+                {checkingPrinter
+                  ? 'Checking USB printer…'
+                  : printerStatus.ready
+                    ? printerStatus.mode === 'pdf'
+                      ? 'PDF saving ready'
+                      : 'USB printing ready'
+                    : 'Printer needs attention'}
+              </p>
+              <p>
+                {printerStatus.mode === 'pdf'
+                  ? 'Orders are saved as receipt PDFs on this server.'
+                  : 'Orders print to the USB printer attached to this server.'}
+              </p>
+              <dl>
+                <dt>Printer</dt>
+                <dd>
+                  {printerStatus.mode === 'pdf'
+                    ? 'PDF files'
+                    : 'Star TSP143IIIU'}
+                </dd>
+                <dt>
+                  {printerStatus.mode === 'pdf' ? 'Output' : 'CUPS queue'}
+                </dt>
+                <dd>
+                  {printerStatus.queue ??
+                    'Unavailable until the service responds'}
+                </dd>
+              </dl>
+              <p>{printerStatus.message}</p>
+              <button
+                class="secondary"
+                onclick={checkPrinter}
+                disabled={working || checkingPrinter}
+                >{checkingPrinter
+                  ? 'Checking printer…'
+                  : 'Check printer'}</button
+              >
+              {#if printerStatus.mode !== 'pdf'}<details>
+                  <summary>Server setup</summary>
+                  <ol>
+                    <li>
+                      Connect the Star printer’s USB-B port to this server and
+                      power the printer on.
+                    </li>
+                    <li>
+                      Configure a local USB CUPS queue with the Star TSP100
+                      Cutter driver. Set <code>ORDER_PAD_QUEUE</code> to that queue
+                      when starting the Order Pad service.
+                    </li>
+                    <li>
+                      Verify a CUPS test print, then open this server’s Order
+                      Pad address on your ordering device.
+                    </li>
+                  </ol>
+                  <p>
+                    Queue readiness and accepted submissions do not verify
+                    physical output. Check paper, power, USB, and pending CUPS
+                    jobs before reprinting.
+                  </p>
+                </details>{/if}
+              <details>
+                <summary>Connection and database</summary>
+                <p>
+                  {online ? 'Network available' : 'Device offline'} · {offlineStatus}
+                </p>
+                <p>
+                  Drafts, order numbers and print history are saved in the
+                  station’s local database. The server and database must run on
+                  the same machine. Keep one active Order Pad tab per station.
+                </p>
+              </details>
+            </section>
+            {#if draft && !draft.submittedTicketId}<details class="tools-card">
+                <summary>Ticket preview</summary>
+                <div aria-label="Preparation ticket preview">
+                  {#if preview.length}{@render receipt(preview)}{:else}<p>
+                      {printProblem}
+                    </p>{/if}
+                </div>
+              </details>{/if}
+            {#if viewState.ticket}<section class="tools-card">
+                <h2>Last submitted order</h2>
+                <p>
+                  #{viewState.ticket.reference} · {viewState.ticket.displayName}
+                </p>
+                <p>
+                  {last?.result?.status === 'accepted'
+                    ? `${last.reprint ? 'Reprint' : 'Order'} submitted — ${viewState.ticket.displayName}`
+                    : last?.result?.message}
+                </p>
+                <details>
+                  <summary>View last receipt</summary>
+                  <div aria-label="Last submitted ticket preview">
+                    {@render receipt(lastPreview)}
+                  </div>
+                </details>
+                {#if printerStatus.mode === 'pdf' && lastPdf}
+                  <a
+                    class="queue-link"
+                    href={`/api/receipts/${lastPdf.id}.pdf`}
+                    target="_blank"
+                    rel="noopener">View PDF</a
+                  >
+                {/if}
+                <details>
+                  <summary>Print attempts ({viewState.attempts.length})</summary
+                  >
+                  <ol>
+                    {#each [...viewState.attempts].reverse() as attempt (attempt.id)}<li
+                      >
+                        <strong
+                          >{attempt.reprint ? 'REPRINT' : 'ORDER'} · {attempt.mode ===
+                          'linux-cups'
+                            ? attempt.result?.simulated
+                              ? 'Server PDF'
+                              : 'Server USB'
+                            : `Previous ${attempt.mode} attempt`}</strong
+                        >
+                        <p>
+                          {new Date(attempt.startedAt).toLocaleString()} · {attempt
+                            .result?.status ?? 'Awaiting response'}
+                        </p>
+                        <p>
+                          {attempt.result?.message ??
+                            'Intent saved before sending.'}
+                        </p>
+                      </li>{/each}
+                  </ol>
+                </details>
+              </section>{/if}
+            {#if draft && !recoveryNeeded}<button
+                class="ghost"
+                onclick={startNewOrder}
+                disabled={working ||
+                  viewState.phase !== 'ready' ||
+                  (needsConfirmation && !outputConfirmed) ||
+                  (!draft.submittedTicketId &&
+                    !hasLines &&
+                    !multiPlate &&
+                    !unfinished &&
+                    !draft.name)}>New order</button
+              >{/if}
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="builder-actions">
+    {#if working}<p class="problem" role="status">
+        {viewState.phase === 'saving' ? 'Saving order…' : 'Submitting order…'}
+      </p>{:else if problem}<p class="problem" role="status" id="print-help">
+        {problem}
+      </p>{/if}
+    <div class="line-actions">
+      <button
+        class="ghost"
+        onclick={() => draft && changeDraft(cancelLine(draft))}
+        disabled={!editable || !unfinished}
+        >{editing ? 'Cancel edit' : 'Clear'}</button
+      ><button
+        class="secondary"
+        onclick={() => applyChange(commitLine)}
+        disabled={!canSave}>{editing ? 'Save line' : 'Add tacos'}</button
+      >
+    </div>
+    <button
+      class="primary print-button"
+      aria-describedby={problem ? 'print-help' : undefined}
+      onclick={() => print(false)}
+      disabled={!canSend || !editable || !prepared}
+      >{working
+        ? 'Submitting…'
+        : tacoCount
+          ? `Print order · ${plural(tacoCount, 'taco')}`
+          : 'Print order'}</button
+    >
+  </footer>
+</div>
+
+<style>
+  .builder-app {
+    max-width: none;
+    display: grid;
+    grid-template-areas: 'header' 'tally' 'content' 'actions';
+    grid-template-rows: 60px auto minmax(0, 1fr) auto;
+  }
+  .builder-header {
+    grid-area: header;
+  }
+  .tally-bar {
+    grid-area: tally;
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px 16px;
+    background: var(--surface-page);
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .tally-total {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-height: 64px;
+    padding: 8px 14px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-card);
+    background: var(--surface-card);
+    color: var(--text-heading);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    box-shadow: var(--shadow-sm);
+  }
+  .tally-total[aria-expanded='true'] {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px var(--brand);
+  }
+  .tally-total.today {
+    background: var(--surface-accent);
+  }
+  .tally-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+  .tally-figure {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .tally-number {
+    font-size: 30px;
+    line-height: 1.05;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .tally-unit {
+    font-size: 14px;
+    color: var(--text-muted);
+  }
+  .tally-breakdown {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tally-chip,
+  .tally-empty {
+    padding: 6px 12px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-card);
+    border: 1px solid var(--border-soft);
+    font-size: 14px;
+  }
+  .tally-chip strong {
+    font-variant-numeric: tabular-nums;
+  }
+  .builder-content {
+    grid-area: content;
+    display: grid;
+    grid-template-areas: 'order' 'editor';
+    grid-template-rows: auto 1fr;
+    align-content: start;
+    gap: 0;
+    padding: 0;
+  }
+  .order-panel {
+    grid-area: order;
+    min-width: 0;
+    padding: 16px 16px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .editor-pane {
+    grid-area: editor;
+    min-width: 0;
+    padding: 20px 16px 24px;
+  }
+  .editor-inner {
+    max-width: 880px;
+    margin: 0 auto;
+  }
+  .builder-actions {
+    grid-area: actions;
+    position: sticky;
+    bottom: 0;
+  }
+  .wide-only {
+    display: none;
+  }
+  .order-heading {
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .order-heading h2 {
+    margin: 0;
+    font-size: 22px;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+    color: var(--text-heading);
+  }
+  .order-heading > span {
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+  .empty-order {
+    margin: 0;
+    padding: 20px 16px;
+    border-radius: var(--radius-card);
+    border: 1.5px dashed var(--border-strong);
+    text-align: center;
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--text-muted);
+  }
+  @media (min-width: 760px) {
+    .builder-app {
+      grid-template-areas: 'header header' 'tally tally' 'editor order' 'editor actions';
+      grid-template-columns: minmax(0, 1fr) clamp(340px, 32vw, 400px);
+      grid-template-rows: 60px auto minmax(0, 1fr) auto;
+    }
+    .tally-bar {
+      position: static;
+      grid-template-columns: repeat(2, minmax(0, 220px));
+      padding: 10px 28px;
+    }
+    .builder-content {
+      display: contents;
+    }
+    .editor-pane {
+      overflow-y: auto;
+      min-height: 0;
+      padding: 24px 28px 32px;
+      scroll-padding-top: 24px;
+    }
+    .order-panel {
+      min-height: 0;
+      overflow-y: auto;
+      padding: 20px 20px 16px;
+      border-left: 1px solid var(--border-soft);
+      background: var(--surface-sunken);
+      scroll-padding-top: 20px;
+    }
+    .builder-actions {
+      position: static;
+      border-left: 1px solid var(--border-soft);
+      box-shadow: none;
+    }
+    .wide-only {
+      display: block;
+    }
+    .order-heading {
+      display: flex;
+    }
+    .print-toast {
+      left: auto;
+      right: 16px;
+      width: 380px;
+    }
+  }
+  @media (min-width: 1100px) {
+    .editor-pane {
+      padding: 28px 40px 40px;
+    }
+    .protein-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+</style>

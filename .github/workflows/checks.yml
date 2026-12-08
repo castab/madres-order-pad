@@ -1,0 +1,45 @@
+name: Checks
+on:
+  # Branch pushes are covered by their pull request; running both doubles every PR run.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # The release workflow runs this whole suite before it packages anything.
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Check, lint, test, build and e2e
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: madres_order_pad_test
+          POSTGRES_PASSWORD: madres_order_pad_test
+          POSTGRES_DB: madres_order_pad_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U madres_order_pad_test -d madres_order_pad_test"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://madres_order_pad_test:madres_order_pad_test@127.0.0.1:5432/madres_order_pad_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run test:postgres
+      - run: npm run test:postgres:volume
+      - run: npm run check
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm run build:printer
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e

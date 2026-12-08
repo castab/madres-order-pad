@@ -1,0 +1,77 @@
+# Order builder, taco tally, prep ticket and grill queue: design brief
+
+> **Status (2026-12-06): implemented.** This brief records the ordering rules and layout intent for Madres Order Pad, which was forked from Fiona's Order Pad (an ice cream order pad). Where it and the code differ, the code and [README](../README.md) are authoritative. Fiona's reference screens (`screens/*.dc.html`) and its token bundle were removed in the fork; only `tokens/tokens.css` remains, and the app imports it at runtime.
+
+Staff take each customer's order on a phone or tablet, the station prints a preparation ticket for the grill, and a second screen, **On the Grill**, shows which orders are still open. The goal is the same as Fiona's: replace handwritten orders with a fixed, repeatable format that a cook can read at a glance.
+
+## Ordering rules (source of truth)
+
+- An **order** is 1–20 **plates**. A new order starts with one empty plate, and an order with one plate never mentions plates anywhere: not in the builder, not on the ticket, not in the queue.
+- A **plate** holds **taco lines** and its own **sides**. Plates exist so one ticket can say "these 2 tacos go together with onions, these 3 go on another plate with nothing".
+- A **taco line** is one protein and a quantity of 1–50. A protein appears at most once per plate: adding more of a protein the plate already has adds to that line. Lines on different plates never merge.
+- **Proteins** come from the menu (seeded Asada, Chicken, Chorizo, Adobada). Exactly one per line; nothing is preselected.
+- **Sides** come from the menu (seeded Grilled onions, Grilled peppers). Any combination, including none, per plate. Sides modify the whole plate, never an individual taco.
+- **No toppings.** Customers top their own tacos at the salsa bar.
+- An order holds at most 30 taco lines and 100 tacos, and every printed plate has at least one taco. Empty plates are dropped when printing. The ticket must also fit the receipt limits (240 text lines, 2000 mm, with REPRINT space reserved).
+- Lines print in menu order within each plate, and sides in menu order. Plates print in the order they were made.
+- Moving a line to another plate merges it with that plate's line of the same protein, and the tacos take that plate's sides.
+- **Customer name** is optional (≤ 80 printable characters). A blank name becomes **Order #0043**, from the number the service assigns at print. Before printing, the builder says “Left blank, the ticket uses the order number.” There are no themed or generated names.
+
+## Domain (`src/lib/tickets/`)
+
+```ts
+interface TacoLine { protein: string; quantity: number }
+interface Plate { lines: TacoLine[]; sides: string[] }
+interface LineEditor { protein: string | ''; quantity: number }
+interface OrderTicket {
+  schema: 2; id; createdAt; reference; customerName?; displayName; plates: Plate[];
+}
+interface OrderDraft {
+  name; reference?; plates: Plate[]; activePlate: number; editor: LineEditor;
+  editing?: { plate: number; line: number }; submittedTicketId?;
+}
+```
+
+The draft editor holds the line being built for the **active plate**. Sides are not part of the editor: tapping a side changes the active plate immediately. `prepareDraftForPrint` includes a complete editor line in its plate (replacing the original when editing) and drops empty plates. `selectPlate` first saves a complete new line to the plate it was built for, so switching plates never loses or moves it.
+
+## Taco tally
+
+Totals come first, breakdowns on request.
+
+- **This order:** tacos in the draft, counting a chosen line that isn't added yet (Print includes it), plus “· N plates” when there is more than one. It is the page's `aria-live` total.
+- **Today:** tacos the station has sent since 04:00 host-local time (`GET /api/tally`), so a late night stays on one day. It counts each order once, from its `submitted` event; reprints, Done and Undo never change it. It refreshes every 10 seconds and after each accepted print, shows “—” while unavailable and never blocks ordering.
+- Each total is a button (`aria-expanded`) that opens a row of per-protein chips beneath the bar, largest first. Only one breakdown is open at a time, and the choice is transient view state.
+
+## The prep ticket (`formatTicket`, `prepTicketLayout`)
+
+576 px wide (72 mm at 8 px/mm), rendered to PDF by the service.
+
+1. Header: `PREP TICKET` and the date and time, a large `#0043`, and the customer name. A blank name skips the name line, so the number never prints twice.
+2. Totals box: `7 TACOS | 3 PLATES` (just `7 TACOS` for one plate), with the per-protein counts beneath (`3 ASADA · 1 CHORIZO · 1 CHICKEN · 2 ADOBADA`).
+3. One block per plate. With more than one plate, each starts with an inverse bar `PLATE 1 OF 3 · 3 TACOS` and plates are separated by a rule. Each block has a sides row (`SIDES  GRILLED ONIONS + GRILLED PEPPERS`, or `NO SIDES`) and then one row per line: a black quantity tag and the protein in large capitals (`[2] ASADA`). The text preview in Order tools uses `SIDES: Grilled onions, Grilled peppers` and `2 x Asada`.
+4. `END OF TICKET` and the ticket ID.
+
+Reprints add the inverse **REPRINT** banner at the top. Physical output must be checked on the printer (see the acceptance checklist in [docs/linux-printing.md](../docs/linux-printing.md)).
+
+## Order builder (`src/routes/+page.svelte`)
+
+Top to bottom on a phone: header (order number or **New order**, reprint, access menu), the sticky **tally bar**, the name field and **Tacos on this order**, the editor, and the footer actions.
+
+- **Plate strip:** pill buttons `Plate 1 · 2`, `Plate 2 · 3` (`aria-pressed` on the active plate) and **+ New plate**, which is disabled until the current plate has tacos. With one plate only **+ New plate** shows.
+- **Sides:** “Sides” (or “Sides for plate 2”) with “Optional · whole plate”, two-column multi-select toggles that fill brown when chosen.
+- **Protein:** large single-select toggles, 2 columns (4 at 1100 px and wider), at least 64 px tall.
+- **How many:** − / count / + from 1 to 50.
+- **Footer:** **Clear** / **Cancel edit**, **Add tacos** / **Save line**, and **Print order · N tacos**.
+- **Tacos on this order:** lines grouped under each plate's heading and sides. Tap a line to edit it; with two or more plates each line has a **Move…** select, and each plate a remove button that asks first when the plate has tacos. A saved line can't be opened while a new one is half-built. Names no longer on the menu keep a “ · off menu” suffix.
+
+### Responsive layout
+
+Layout uses `grid-template-areas` so DOM order stays reading order. Below 760 px it is one column: `header`, `tally`, `content`, `actions`. From 760 px the editor sits beside the order summary: `"header header" "tally tally" "editor order" "editor actions"`. Touch targets are at least 44 px everywhere.
+
+## On the Grill (`src/routes/queue/+page.svelte`)
+
+Landscape tablet at the grill. Header metrics: open orders, **tacos to make**, oldest wait, and **tacos today** (tap for the per-protein chips). Cards, oldest first, show `#0043`, the display name, time placed and a wait badge (green under 5 minutes, yellow 5–10, red 10+). Inside a card, each plate lists its side chips (outlined, or a dashed **No sides**) and then its taco chips with a count bubble (`3 Asada`). Multi-plate orders get a `Plate 1 of 2 · 3 tacos` heading and divider per plate. **Mark #0043 done** and **Undo** are unchanged from Fiona's, as is the measured shortest-column packing.
+
+## Look and feel
+
+Madres branding from the `madres-web` app: the luna-brown, sol-yellow, barro-tan and talavera-white palette in `tokens/tokens.css`, Jost (400–700, self-hosted woff2), pill buttons, white 16 px cards with warm shadows, chips that fill brown-700 with cream text when selected, and a faint static marigold tile behind the page. Icons and the logo come from `madres-web` assets in `static/`.

@@ -1,0 +1,61 @@
+/* Madres Taco Shop design tokens — palette from madres-web (apps/madres-web/src/routes/layout.css).
+   Ships in the app: +layout.svelte injects this file. Light mode only, like the website. */
+:root, [data-theme="light"] {
+  --luna-brown-900: #4a3a24;
+  --luna-brown-700: #7a6241;
+  --luna-brown-500: #8a7250;
+  --luna-brown-300: #b9a489;
+  --luna-brown-100: #ede6dc;
+  --sol-yellow-700: #8f7638;
+  --sol-yellow-500: #bb9d4c;
+  --sol-yellow-300: #d9c08b;
+  --sol-yellow-100: #f5edd7;
+  --barro-tan: #dcd6cb;
+  --barro-tan-50: #f2efe8;
+  --talavera-white: #fff8f5;
+  --ink-900: #211a10;
+  --ink-700: #4a3f30;
+  --ink-500: #7a6f5c;
+  --state-success: #4b6c3f;
+  --state-warning: var(--sol-yellow-700);
+  --state-danger: #8c3b2a;
+  --state-danger-tint: #f4e2dc;
+
+  --brand: var(--luna-brown-700);
+  --brand-strong: var(--luna-brown-900);
+  --brand-accent: var(--sol-yellow-500);
+  --surface-page: var(--talavera-white);
+  --surface-card: #ffffff;
+  --surface-sunken: var(--barro-tan-50);
+  --surface-accent: var(--sol-yellow-100);
+  --surface-inverse: var(--luna-brown-700);
+  --surface-paper: var(--barro-tan);
+  --text-body: var(--luna-brown-900);
+  --text-heading: var(--luna-brown-900);
+  --text-muted: color-mix(in oklch, var(--luna-brown-700) 55%, var(--luna-brown-500) 45%);
+  --text-on-inverse: var(--talavera-white);
+  --text-on-inverse-muted: var(--luna-brown-100);
+  --border-soft: color-mix(in oklch, var(--ink-900) 12%, transparent);
+  --border-strong: color-mix(in oklch, var(--ink-900) 32%, transparent);
+  --focus-ring: var(--sol-yellow-500);
+  --shadow-sm: 0 1px 2px color-mix(in oklch, var(--ink-900) 10%, transparent);
+  --shadow-card: 0 4px 14px color-mix(in oklch, var(--ink-900) 14%, transparent);
+  --shadow-raised: 0 16px 40px color-mix(in oklch, var(--ink-900) 20%, transparent);
+  --shadow-none: none;
+}
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+  --space-9: 96px;
+  --radius-pill: 999px;
+  --radius-card: 16px;
+  --radius-input: 8px;
+  --radius-sm: 4px;
+  --font-sans: 'Jost', 'Futura', 'Helvetica Neue', sans-serif;
+}
