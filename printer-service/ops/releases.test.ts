@@ -15,7 +15,7 @@ const base =
 describe('updater settings', () => {
   it('parses defaults and rejects typos', () => {
     expect(parseUpdaterConfig(base)).toMatchObject({
-      repo: 'castab/event-order-pad',
+      repo: 'castab/madres-order-pad',
       channel: 'stable',
       autoApply: true,
       verify: 'sigstore',
@@ -72,7 +72,7 @@ describe('updater settings', () => {
 describe('release selection', () => {
   const asset = (tag: string) => ({
     name: tarballName(tag),
-    browser_download_url: `https://github.com/castab/event-order-pad/releases/download/${tag}/${tarballName(tag)}`,
+    browser_download_url: `https://github.com/castab/madres-order-pad/releases/download/${tag}/${tarballName(tag)}`,
     size: 1,
   });
   const list = parseReleases([

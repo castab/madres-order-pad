@@ -17,16 +17,16 @@ jobs:
       postgres:
         image: postgres:18
         env:
-          POSTGRES_USER: order_pad_test
-          POSTGRES_PASSWORD: order_pad_test
-          POSTGRES_DB: order_pad_test
+          POSTGRES_USER: madres_order_pad_test
+          POSTGRES_PASSWORD: madres_order_pad_test
+          POSTGRES_DB: madres_order_pad_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U order_pad_test -d order_pad_test"
+          --health-cmd "pg_isready -h 127.0.0.1 -U madres_order_pad_test -d madres_order_pad_test"
           --health-interval 2s --health-timeout 2s --health-retries 30
     env:
-      TEST_DATABASE_URL: postgresql://order_pad_test:order_pad_test@127.0.0.1:5432/order_pad_test
+      TEST_DATABASE_URL: postgresql://madres_order_pad_test:madres_order_pad_test@127.0.0.1:5432/madres_order_pad_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -73,7 +73,7 @@ it('rejects malformed or mismatched database state and operations', () => {
     draft: newDraft(),
     saved: { ticket, attempts: [] },
   });
-  expect(Object.isFrozen(snapshot.saved?.ticket.servings)).toBe(true);
+  expect(Object.isFrozen(snapshot.saved?.ticket.plates)).toBe(true);
 });
 it('requires an affirmative database health response', async () => {
   const store = new DatabaseTicketStore(async () =>

@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
-  blankNameLabel,
-  blankNameLabels,
+  maxLines,
+  maxPlates,
+  maxQuantity,
+  maxTacos,
+  orderNumberName,
   parseReference,
   parseTicket,
   sampleTicket,
-  totalScoops,
-  widestBlankNameLabel,
+  tacosByProtein,
+  totalTacos,
 } from './ticket';
 import {
   assertPrintable,
@@ -21,24 +24,16 @@ import { receiptHtml, passPrntUri } from '../printing/adapters/passprnt';
 import { receiptLayout, receiptPdf } from '../../../printer-service/receipt';
 import { defaultChoices } from '../../../tests/helpers/menu';
 
-const {
-  flavor: FLAVORS,
-  container: CONTAINERS,
-  topping: TOPPINGS,
-} = defaultChoices;
+const { protein: PROTEINS, side: SIDES } = defaultChoices;
 
 const ticket = sampleTicket('stable-ticket-id', '2026-10-12T02:42:00.000Z');
-const simple = {
-  flavors: [{ flavor: 'Vanilla', count: 1 }],
-  container: 'Cup',
-  toppings: [],
-};
-const input = (servings: unknown = [simple]) => ({
+const simple = { lines: [{ protein: 'Asada', quantity: 1 }], sides: [] };
+const input = (plates: unknown = [simple]) => ({
   schema: 2,
   id: 'id',
   reference: '0043',
   createdAt: ticket.createdAt,
-  servings,
+  plates,
 });
 
 describe('structured immutable tickets', () => {
@@ -46,150 +41,178 @@ describe('structured immutable tickets', () => {
     expect(ticket.reference).toBe('0043');
     expect(ticket.customerName).toBe('Maria');
     expect(ticket.displayName).toBe('Maria');
-    expect(ticket.servings).toHaveLength(3);
-    expect(ticket.servings.reduce((sum, s) => sum + totalScoops(s), 0)).toBe(6);
-    expect(ticket.servings[0].flavors).toEqual([
-      { flavor: 'Strawberry', count: 1 },
-      { flavor: 'Chocolate Chip', count: 2 },
-    ]);
-    expect(ticket.servings.map((s) => s.container)).toEqual([
-      'Sugar Cone',
-      'Cup',
-      'Cake Cone',
+    expect(ticket.plates).toHaveLength(3);
+    expect(totalTacos(ticket.plates)).toBe(7);
+    expect(ticket.plates[0]).toEqual({
+      lines: [
+        { protein: 'Asada', quantity: 2 },
+        { protein: 'Chorizo', quantity: 1 },
+      ],
+      sides: ['Grilled onions', 'Grilled peppers'],
+    });
+    expect(ticket.plates.map((p) => p.sides)).toEqual([
+      ['Grilled onions', 'Grilled peppers'],
+      [],
+      ['Grilled onions'],
     ]);
     for (const value of [
       ticket,
-      ticket.servings,
-      ...ticket.servings,
-      ...ticket.servings.flatMap((s) => [s.flavors, s.toppings, ...s.flavors]),
+      ticket.plates,
+      ...ticket.plates,
+      ...ticket.plates.flatMap((p) => [p.lines, p.sides, ...p.lines]),
     ])
       expect(Object.isFrozen(value)).toBe(true);
   });
-  it('supports every seeded flavor/count/container and all 256 topping combinations', () => {
-    for (const flavor of FLAVORS)
-      for (const container of CONTAINERS)
-        for (const count of [1, 2, 3, 4, 5])
-          for (let mask = 0; mask < 1 << TOPPINGS.length; mask++) {
-            const toppings = TOPPINGS.filter((_, i) => mask & (1 << i));
-            const result = parseTicket(
-              input([{ flavors: [{ flavor, count }], container, toppings }]),
-            );
-            expect(result.servings[0]).toEqual({
-              flavors: [{ flavor, count }],
-              container,
-              toppings,
-            });
-          }
-  }, 15_000);
-  it.each([0, -1, 1.5, 6, '2', null, undefined, NaN, Infinity])(
-    'rejects invalid scoop count %s',
-    (count) => {
+
+  it('counts tacos per protein across plates in first-seen order', () => {
+    expect(tacosByProtein(ticket.plates)).toEqual([
+      { protein: 'Asada', count: 3 },
+      { protein: 'Chorizo', count: 1 },
+      { protein: 'Chicken', count: 1 },
+      { protein: 'Adobada', count: 2 },
+    ]);
+    expect(tacosByProtein([])).toEqual([]);
+    expect(totalTacos([])).toBe(0);
+  });
+
+  it('supports every seeded protein, quantity bound and side combination', () => {
+    for (const protein of PROTEINS)
+      for (const quantity of [1, 2, maxQuantity])
+        for (let mask = 0; mask < 1 << SIDES.length; mask++) {
+          const sides = SIDES.filter((_, i) => mask & (1 << i));
+          const result = parseTicket(
+            input([{ lines: [{ protein, quantity }], sides }]),
+          );
+          expect(result.plates[0]).toEqual({
+            lines: [{ protein, quantity }],
+            sides,
+          });
+        }
+  });
+
+  it.each([0, -1, 1.5, maxQuantity + 1, '2', null, undefined, NaN, Infinity])(
+    'rejects invalid taco quantity %s',
+    (quantity) => {
       expect(() =>
         parseTicket(
-          input([{ ...simple, flavors: [{ flavor: 'Vanilla', count }] }]),
+          input([{ ...simple, lines: [{ protein: 'Asada', quantity }] }]),
         ),
       ).toThrow('whole numbers');
     },
   );
-  it('accepts mixed totals of five and rejects excess totals, empty portions and duplicates', () => {
-    const flavors = FLAVORS.map((flavor, i) => ({
-      flavor,
-      count: i === 0 ? 2 : 1,
-    }));
-    expect(
-      totalScoops(parseTicket(input([{ ...simple, flavors }])).servings[0]),
-    ).toBe(5);
+
+  it('rejects empty plates, repeated proteins on one plate and repeated sides', () => {
+    expect(() => parseTicket(input([{ lines: [], sides: [] }]))).toThrow(
+      'at least one taco',
+    );
     expect(() =>
       parseTicket(
         input([
           {
-            ...simple,
-            flavors: [
-              { flavor: 'Vanilla', count: 3 },
-              { flavor: 'Chocolate', count: 3 },
+            lines: [
+              { protein: 'Asada', quantity: 1 },
+              { protein: 'Asada', quantity: 2 },
             ],
+            sides: [],
           },
         ]),
       ),
-    ).toThrow('at most 5');
-    expect(() => parseTicket(input([{ ...simple, flavors: [] }]))).toThrow(
-      'at least one scoop',
-    );
+    ).toThrow('only once per plate');
     expect(() =>
       parseTicket(
-        input([{ ...simple, flavors: [...simple.flavors, ...simple.flavors] }]),
+        input([{ ...simple, sides: ['Grilled onions', 'Grilled onions'] }]),
       ),
-    ).toThrow('only once');
-    expect(() =>
-      parseTicket(
-        input([{ ...simple, toppings: ['Gummy Bears', 'Gummy Bears'] }]),
-      ),
-    ).toThrow('toppings');
+    ).toThrow('sides');
+    // The same protein on two different plates is fine.
+    expect(parseTicket(input([simple, simple])).plates).toHaveLength(2);
   });
+
   it.each([
-    { flavors: null },
-    { flavors: Array(1) },
-    { flavors: [null] },
-    { flavors: [{ flavor: '', count: 1 }] },
-    { flavors: [{ flavor: 'x'.repeat(41), count: 1 }] },
-    { flavors: [{ flavor: 'Mint\nChip', count: 1 }] },
-    { flavors: Array(6).fill({ flavor: 'Mint', count: 1 }) },
-    { container: '' },
-    { container: ['Cup', 'Cake Cone'] },
-    { container: '   ' },
-    { toppings: null },
-    { toppings: Array(1) },
-    { toppings: [7] },
+    { lines: null },
+    { lines: Array(1) },
+    { lines: [null] },
+    { lines: [{ protein: '', quantity: 1 }] },
+    { lines: [{ protein: 'x'.repeat(41), quantity: 1 }] },
+    { lines: [{ protein: 'Al\nPastor', quantity: 1 }] },
+    { lines: [{ quantity: 1 }] },
+    { sides: null },
+    { sides: Array(1) },
+    { sides: [7] },
+    { sides: [''] },
     {
-      toppings: Array(51)
+      sides: Array(51)
         .fill(0)
-        .map((_, i) => `Topping ${i}`),
+        .map((_, i) => `Side ${i}`),
     },
-  ])('rejects malformed serving values %j', (extra) => {
+  ])('rejects malformed plate values %j', (extra) => {
     expect(() => parseTicket(input([{ ...simple, ...extra }]))).toThrow();
   });
+
   it('accepts names that are not on the seeded menu, so retired and new choices parse', () => {
-    const serving = parseTicket(
+    const plate = parseTicket(
       input([
         {
-          flavors: [{ flavor: 'Mint Chip', count: 2 }],
-          container: 'Waffle Cone',
-          toppings: ['Sprinkles'],
+          lines: [{ protein: 'Al Pastor', quantity: 2 }],
+          sides: ['Grilled jalapeños'],
         },
       ]),
-    ).servings[0];
-    expect(serving).toEqual({
-      flavors: [{ flavor: 'Mint Chip', count: 2 }],
-      container: 'Waffle Cone',
-      toppings: ['Sprinkles'],
+    ).plates[0];
+    expect(plate).toEqual({
+      lines: [{ protein: 'Al Pastor', quantity: 2 }],
+      sides: ['Grilled jalapeños'],
     });
   });
-  it.each([[], Array(31).fill(simple), Array(1), null, undefined, [null]])(
-    'rejects invalid serving lists',
-    (servings) => {
-      expect(() => parseTicket({ ...input(), servings })).toThrow();
-    },
-  );
-  it('keeps the chosen order and retains identical servings as separate blocks', () => {
-    const a = {
-      ...simple,
-      flavors: [
-        { flavor: 'Chocolate Chip', count: 2 },
-        { flavor: 'Vanilla', count: 1 },
-      ],
-      toppings: [...TOPPINGS].reverse(),
-    };
-    const parsed = parseTicket(input([a])).servings[0];
-    expect(parsed.flavors).toEqual(a.flavors);
-    expect(parsed.toppings).toEqual(a.toppings);
-    expect(parseTicket(input([simple, simple])).servings).toHaveLength(2);
-    expect(ticketText(parseTicket(input([simple, simple])))).toContain(
-      'SERVING 2 OF 2',
-    );
-    expect(parseTicket(input(Array(30).fill(simple))).servings).toHaveLength(
-      30,
-    );
+
+  it.each([
+    [],
+    Array(maxPlates + 1).fill(simple),
+    Array(1),
+    null,
+    undefined,
+    [null],
+  ])('rejects invalid plate lists', (plates) => {
+    expect(() => parseTicket({ ...input(), plates })).toThrow();
   });
+
+  it('enforces order-wide line and taco limits', () => {
+    const line = (protein: string, quantity: number) => ({ protein, quantity });
+    const plate = (...lines: { protein: string; quantity: number }[]) => ({
+      lines,
+      sides: [],
+    });
+    // 30 lines over 15 plates is the most an order may hold.
+    const many = Array.from({ length: 15 }, () =>
+      plate(line('Asada', 1), line('Chicken', 1)),
+    );
+    expect(parseTicket(input(many)).plates).toHaveLength(15);
+    expect(() => parseTicket(input([...many, simple]))).toThrow(
+      `at most ${maxLines} taco lines`,
+    );
+    const heavy = [
+      plate(line('Asada', maxQuantity), line('Chicken', maxQuantity)),
+    ];
+    expect(totalTacos(parseTicket(input(heavy)).plates)).toBe(maxTacos);
+    expect(() => parseTicket(input([...heavy, simple]))).toThrow(
+      `at most ${maxTacos} tacos`,
+    );
+    expect(
+      parseTicket(input(Array(maxPlates).fill(simple))).plates,
+    ).toHaveLength(maxPlates);
+  });
+
+  it('keeps the chosen order of lines, sides and plates', () => {
+    const a = {
+      lines: [
+        { protein: 'Chorizo', quantity: 2 },
+        { protein: 'Asada', quantity: 1 },
+      ],
+      sides: [...SIDES].reverse(),
+    };
+    const parsed = parseTicket(input([a, simple])).plates;
+    expect(parsed[0]).toEqual(a);
+    expect(parsed[1]).toEqual(simple);
+  });
+
   it.each([
     'yesterday',
     '2026-02-30T20:00:00.000Z',
@@ -198,12 +221,18 @@ describe('structured immutable tickets', () => {
   ])('rejects invalid UTC timestamp %s', (createdAt) => {
     expect(() => parseTicket({ ...input(), createdAt })).toThrow('timestamp');
   });
-  it('rejects old schemas and invalid IDs', () => {
+
+  it('rejects old schemas, ice cream servings and invalid IDs', () => {
     expect(() => parseTicket({ ...input(), schema: 1 })).toThrow('schema');
     expect(() => parseTicket({ ...input(), items: [] })).toThrow('schema');
+    const { plates: _, ...servingsOnly } = input();
+    expect(() =>
+      parseTicket({ ...servingsOnly, servings: [{ flavors: [] }] }),
+    ).toThrow('plates');
     for (const id of ['', 'A'.repeat(101), 'cut\x1b', null])
       expect(() => parseTicket({ ...input(), id })).toThrow();
   });
+
   it('cleans names, enforces 80 printable characters, and preserves stored display names', () => {
     const named = parseTicket({
       ...input(),
@@ -219,14 +248,6 @@ describe('structured immutable tickets', () => {
     ).toThrow('80');
     for (const customerName of [null, 3, []])
       expect(() => parseTicket({ ...input(), customerName })).toThrow('Name');
-    for (const customerName of [undefined, '', '  \n\x00 '])
-      expect(parseTicket({ ...input(), customerName }).displayName).toBe(
-        'Silly Meringue',
-      );
-    expect(
-      parseTicket({ ...input(), displayName: 'Stored friendly label' })
-        .displayName,
-    ).toBe('Stored friendly label');
     expect(parseTicket(JSON.parse(JSON.stringify(named)))).toEqual(named);
     expect(() =>
       parseTicket({ ...named, displayName: 'Someone else' }),
@@ -234,39 +255,23 @@ describe('structured immutable tickets', () => {
     for (const displayName of ['', 'A'.repeat(81), 'cut\x1b'])
       expect(() => parseTicket({ ...input(), displayName })).toThrow();
   });
-  it('derives labels from ticket IDs, not references', () => {
-    expect(blankNameLabel('id')).toBe('Silly Meringue');
-    expect(blankNameLabel('id')).toBe(blankNameLabel('id'));
-    expect(parseTicket({ ...input(), reference: '0001' }).displayName).toBe(
-      parseTicket({ ...input(), reference: '0002' }).displayName,
+
+  it('names a blank-name order after its own number', () => {
+    for (const customerName of [undefined, '', '  \n\x00 ']) {
+      const blank = parseTicket({ ...input(), customerName });
+      expect(blank.customerName).toBeUndefined();
+      expect(blank.displayName).toBe('Order #0043');
+    }
+    expect(parseTicket({ ...input(), reference: '7' }).displayName).toBe(
+      'Order #0007',
     );
-    expect(new Set(blankNameLabels).size).toBe(1024);
-    const counts = new Map<string, number>();
-    for (let i = 0; i < 64 * 1024; i++) {
-      const label = blankNameLabel(i.toString(16).padStart(32, '0'));
-      counts.set(label, (counts.get(label) ?? 0) + 1);
-    }
-    expect(counts.size).toBe(1024);
-    expect(Math.min(...counts.values())).toBeGreaterThan(32);
-    expect(Math.max(...counts.values())).toBeLessThan(96);
-    for (const id of ['', 43, undefined])
-      expect(() => blankNameLabel(id as string)).toThrow('ticket ID');
+    expect(orderNumberName('12345')).toBe('Order #12345');
+    expect(
+      parseTicket({ ...input(), displayName: 'Order #0042' }).displayName,
+    ).toBe('Order #0042');
+    expect(() => orderNumberName('Order')).toThrow('reference');
   });
-  it('never prints a blank-name label taller than the widest one checked before printing', () => {
-    const size = (displayName: string) => {
-      const ticket = parseTicket({ ...input(), displayName });
-      return [
-        prepTicketLayout(ticket, true).height,
-        formatTicket(ticket, true, 36).length,
-      ];
-    };
-    const [height, lines] = size(widestBlankNameLabel);
-    for (const label of blankNameLabels) {
-      const [labelHeight, labelLines] = size(label);
-      expect(labelHeight).toBeLessThanOrEqual(height);
-      expect(labelLines).toBeLessThanOrEqual(lines);
-    }
-  });
+
   it('uses safe numeric references', () => {
     expect(parseReference('43')).toBe('0043');
     expect(parseReference('10000')).toBe('10000');
@@ -276,7 +281,7 @@ describe('structured immutable tickets', () => {
       '-1',
       '1.5',
       '1e3',
-      'Sundae Sprinkle',
+      'Taco Tuesday',
       '9007199254740992',
       43,
       '',
@@ -295,29 +300,29 @@ describe('prep-ticket layouts', () => {
     );
     expect(ticketText(ticket)).not.toContain('UTC');
   });
-  it('prints every field in the specified order, with separators and correct singular/plural', () => {
+
+  it('prints every field in order, grouped by plate with each plate’s sides', () => {
     const output = ticketText(ticket).replace(/\s+/g, ' ');
     const fields = [
       'PREP TICKET',
       'ORDER #0043',
       'MARIA',
-      '3 SERVINGS | 6 SCOOPS',
+      '7 TACOS | 3 PLATES',
+      '3 ASADA, 1 CHORIZO, 1 CHICKEN, 2 ADOBADA',
       '='.repeat(42),
-      'SERVING 1 OF 3',
-      '3 SCOOPS - SUGAR CONE',
-      '1 x Strawberry',
-      '2 x Chocolate Chip',
-      'TOPPINGS: Whipped cream, Chocolate Sauce',
+      'PLATE 1 OF 3 - 3 TACOS',
+      'SIDES: Grilled onions, Grilled peppers',
+      '2 x Asada',
+      '1 x Chorizo',
       '-'.repeat(42),
-      'SERVING 2 OF 3',
-      '1 SCOOP - CUP',
-      '1 x Vanilla',
-      'TOPPINGS: No toppings',
-      'SERVING 3 OF 3',
-      '2 SCOOPS - CAKE CONE',
-      '1 x Chocolate',
-      '1 x Vanilla',
-      'TOPPINGS: Gummy Bears',
+      'PLATE 2 OF 3 - 1 TACO',
+      'SIDES: No sides',
+      '1 x Chicken',
+      '-'.repeat(42),
+      'PLATE 3 OF 3 - 3 TACOS',
+      'SIDES: Grilled onions',
+      '1 x Asada',
+      '2 x Adobada',
       '='.repeat(42),
       'END OF TICKET',
       `Ticket ID: ${ticket.id}`,
@@ -328,12 +333,49 @@ describe('prep-ticket layouts', () => {
       expect(index, field).toBeGreaterThanOrEqual(position);
       position = index + field.length;
     }
-    expect(ticketText(parseTicket(input()))).toContain('1 SERVING | 1 SCOOP');
     expect(formatTicket(ticket).every((line) => line.text.length <= 42)).toBe(
       true,
     );
     expect(formatTicket(ticket)[0].text).toHaveLength(42);
   });
+
+  it('leaves plate headers and the name line off a one-plate, blank-name order', () => {
+    const one = parseTicket(input());
+    const text = ticketText(one);
+    expect(text).toContain('ORDER #0043');
+    expect(text).toContain('1 TACO\n1 ASADA');
+    expect(text).toContain('SIDES: No sides\n1 x Asada');
+    expect(text).not.toContain('PLATE');
+    expect(text).not.toContain('ORDER #0043\nORDER #0043');
+    expect(formatTicket(one).some((l) => l.role === 'name')).toBe(false);
+    const layout = prepTicketLayout(one);
+    expect(
+      layout.nodes.some((n) => n.kind === 'text' && n.text.includes('PLATE')),
+    ).toBe(false);
+    expect(
+      layout.nodes.some((n) => n.kind === 'text' && n.text.includes('ORDER #')),
+    ).toBe(false);
+  });
+
+  it('draws an inverse bar for each plate of a multi-plate order', () => {
+    const layout = prepTicketLayout(ticket);
+    const bars = layout.nodes.filter(
+      (n) => n.kind === 'text' && n.inverse && n.text.startsWith('PLATE'),
+    );
+    expect(bars.map((n) => n.kind === 'text' && n.text)).toEqual([
+      'PLATE 1 OF 3 · 3 TACOS',
+      'PLATE 2 OF 3 · 1 TACO',
+      'PLATE 3 OF 3 · 3 TACOS',
+    ]);
+    const texts = layout.nodes
+      .flatMap((n) => (n.kind === 'text' ? [n.text] : []))
+      .join(' ');
+    expect(texts).toContain('GRILLED ONIONS + GRILLED PEPPERS');
+    expect(texts).toContain('NO SIDES');
+    expect(texts).toContain('3 PLATES');
+    expect(texts).toContain('3 ASADA · 1 CHORIZO · 1 CHICKEN · 2 ADOBADA');
+  });
+
   it('wraps long names and IDs without truncation and marks reprints without mutation', () => {
     const long = parseTicket({
       ...input(),
@@ -363,7 +405,8 @@ describe('prep-ticket layouts', () => {
     expect(JSON.stringify(long)).toBe(before);
     expect(() => formatTicket(long, false, 23)).toThrow('width');
   });
-  it('shares geometry, escapes HTML and makes one PDF page with all serving fields', async () => {
+
+  it('shares geometry, escapes HTML and makes one PDF page with every plate', async () => {
     const escaped = parseTicket({
       ...input(),
       customerName: '<Pat & Sam> "Crème"',
@@ -398,35 +441,44 @@ describe('prep-ticket layouts', () => {
       receiptPdf(ticket, true, 'Courier', layout.heightMm - 1),
     ).rejects.toThrow('short');
   });
-  it('accepts the exact line limit but rejects overlength orders before creation, including reprint space', () => {
-    const busy = {
-      ...simple,
-      flavors: FLAVORS.map((flavor) => ({ flavor, count: 1 })),
-      toppings: TOPPINGS.slice(0, 6),
-    };
-    const servings = [
-      ...Array(20).fill(busy),
-      { ...busy, flavors: busy.flavors.slice(0, 3) },
-    ];
-    const valid = parseTicket(input(servings));
-    expect(formatTicket(valid, true, 36)).toHaveLength(maxTicketLines);
-    expect(formatTicket(valid, false, 36).length).toBeLessThan(maxTicketLines);
-    expect(() => parseTicket(input(Array(21).fill(busy)))).toThrow(
-      'length limit',
-    );
+
+  it('prints the largest order the limits allow, with reprint space', () => {
+    const long = (prefix: string, i: number) =>
+      `${prefix} ${i}`.padEnd(40, 'x');
+    // 20 plates and 30 lines with 40-character names and two long sides each.
+    const plates = Array.from({ length: maxPlates }, (_, i) => ({
+      lines: Array.from({ length: i < 10 ? 2 : 1 }, (_, j) => ({
+        protein: long('Protein', j),
+        quantity: i === 0 && j === 0 ? 50 : 1,
+      })),
+      sides: [long('Side', 0), long('Side', 1)],
+    }));
+    const valid = parseTicket(input(plates));
+    expect(formatTicket(valid, true, 36).length).toBeLessThan(maxTicketLines);
     expect(prepTicketLayout(valid, true).heightMm).toBeLessThanOrEqual(2000);
     expect(
       passPrntUri(valid, true, 'attempt-id', 'https://pad.example/').length,
     ).toBeLessThanOrEqual(128 * 1024);
+  });
+
+  it('rejects tickets longer than the receipt allows before creation', () => {
+    const wordy = {
+      ...simple,
+      sides: Array.from({ length: 50 }, (_, i) => `Side ${i}`.padEnd(40, 'x')),
+    };
+    expect(() => parseTicket(input(Array(maxPlates).fill(wordy)))).toThrow(
+      /length limit/,
+    );
+    const valid = parseTicket(input());
     expect(() =>
       assertPrintable({
         ...valid,
-        servings: Array(100).fill(simple),
+        plates: Array(400).fill(simple),
       } as typeof valid),
     ).toThrow('length limit');
     expect(() =>
       prepTicketLayout(
-        { ...valid, servings: Array(100).fill(simple) } as typeof valid,
+        { ...valid, plates: Array(400).fill(simple) } as typeof valid,
         true,
       ),
     ).toThrow('2000 mm');

@@ -51,6 +51,6 @@ export function waitMinutes(order: QueueOrder, now: number): number {
 export function waitLabel(minutes: number): string {
   return minutes < 1 ? 'Just now' : `${minutes} min`;
 }
-export function waitTone(minutes: number): 'moss' | 'olive' | 'rust' {
-  return minutes < 5 ? 'moss' : minutes < 10 ? 'olive' : 'rust';
+export function waitTone(minutes: number): 'fresh' | 'waiting' | 'late' {
+  return minutes < 5 ? 'fresh' : minutes < 10 ? 'waiting' : 'late';
 }

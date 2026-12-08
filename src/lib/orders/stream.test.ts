@@ -67,9 +67,7 @@ it('validates versions, snapshots, unique IDs and deep immutability', () => {
   ])
     expect(() => parseSnapshot({ instanceId, revision: 1, orders })).toThrow();
   const snapshot = parseSnapshot({ instanceId, revision: 1, orders: [open] });
-  expect(Object.isFrozen(snapshot.orders[0].ticket.servings[0].flavors)).toBe(
-    true,
-  );
+  expect(Object.isFrozen(snapshot.orders[0].ticket.plates[0].lines)).toBe(true);
   expect(Object.isFrozen(snapshot)).toBe(true);
   expect(
     Object.isFrozen(parseChange({ instanceId, revision: 1, order: done })),

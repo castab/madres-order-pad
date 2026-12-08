@@ -1,98 +1,323 @@
 import {
   parseTicket,
-  parseServing,
+  parseLine,
+  parsePlate,
   parseReference,
   cleanCustomerName,
-  maxScoopsPerServing,
-  totalScoops,
-  widestBlankNameLabel,
-  type Serving,
-  type ServingEditor,
+  checkOrderSize,
+  maxPlates,
+  maxQuantity,
+  totalTacos,
+  tacosByProtein,
+  type LineEditor,
   type OrderTicket,
+  type Plate,
+  type TacoLine,
 } from './ticket';
 import { menuNames, type ChoiceCategory, type Menu } from './menu';
-export { totalScoops, maxScoopsPerServing };
-export type {
-  Flavor,
-  Container,
-  Topping,
-  Serving,
-  ServingEditor,
-} from './ticket';
-export function scoopSummary(serving: Pick<ServingEditor, 'flavors'>): string {
-  return serving.flavors
-    .map(
-      ({ flavor, count }) =>
-        `${count} ${count === 1 ? 'scoop' : 'scoops'} ${flavor}`,
-    )
-    .join(' + ');
+export { totalTacos, tacosByProtein, maxPlates, maxQuantity };
+export type { Protein, Side, TacoLine, Plate, LineEditor } from './ticket';
+
+export interface LinePosition {
+  readonly plate: number;
+  readonly line: number;
 }
 export interface OrderDraft {
   readonly name: string;
   readonly reference?: string;
-  readonly servings: readonly Serving[];
-  readonly editor: ServingEditor;
-  readonly editingIndex?: number;
+  readonly plates: readonly Plate[];
+  /** The plate that receives the next taco line. */
+  readonly activePlate: number;
+  readonly editor: LineEditor;
+  /** The saved line being changed in the editor, if any. */
+  readonly editing?: LinePosition;
   readonly submittedTicketId?: string;
 }
 
-export function emptyEditor(): ServingEditor {
-  return { flavors: [], container: '', toppings: [] };
+export function emptyEditor(): LineEditor {
+  return { protein: '', quantity: 1 };
+}
+export function emptyPlate(): Plate {
+  return { lines: [], sides: [] };
 }
 
-export function hasPendingServing(draft: OrderDraft): boolean {
+/** True while the editor holds a new line or an edit that is not saved yet. */
+export function hasPendingLine(draft: OrderDraft): boolean {
   return (
-    draft.editingIndex !== undefined ||
-    draft.editor.flavors.length > 0 ||
-    !!draft.editor.container ||
-    draft.editor.toppings.length > 0
+    draft.editing !== undefined ||
+    draft.editor.protein !== '' ||
+    draft.editor.quantity !== 1
   );
 }
 
-/** Cancel a new serving or discard an edit without touching saved servings. */
-export function cancelServing(draft: OrderDraft): OrderDraft {
-  return parseDraft({
-    ...draft,
-    editor: emptyEditor(),
-    editingIndex: undefined,
-  });
+/** Tacos the order would print now: saved lines plus a complete new line. */
+export function draftTacos(draft: OrderDraft): number {
+  const extra =
+    draft.editing === undefined && draft.editor.protein
+      ? draft.editor.quantity
+      : 0;
+  const editingDelta =
+    draft.editing !== undefined && draft.editor.protein
+      ? draft.editor.quantity -
+        draft.plates[draft.editing.plate].lines[draft.editing.line].quantity
+      : 0;
+  return totalTacos(draft.plates) + extra + editingDelta;
 }
-/** Protect an unfinished serving when another saved serving is tapped. */
-export function editServing(draft: OrderDraft, index: number): OrderDraft {
+
+/** The same per-protein counts as `draftTacos`, for the tally breakdown. */
+export function draftTacosByProtein(
+  draft: OrderDraft,
+): readonly { readonly protein: string; readonly count: number }[] {
+  const plates = draft.plates.map((plate, p) => ({
+    lines: plate.lines.map((line, l) =>
+      draft.editing?.plate === p &&
+      draft.editing.line === l &&
+      draft.editor.protein
+        ? { protein: draft.editor.protein, quantity: draft.editor.quantity }
+        : line,
+    ),
+  }));
+  if (draft.editing === undefined && draft.editor.protein)
+    plates.push({
+      lines: [
+        { protein: draft.editor.protein, quantity: draft.editor.quantity },
+      ],
+    });
+  return tacosByProtein(plates);
+}
+
+function unsubmitted(draft: OrderDraft): OrderDraft {
+  const valid = parseDraft(draft);
+  if (valid.submittedTicketId)
+    throw new Error('This order is already submitted.');
+  return valid;
+}
+
+/** Cancel a new line or discard an edit without touching saved lines. */
+export function cancelLine(draft: OrderDraft): OrderDraft {
+  return parseDraft({ ...draft, editor: emptyEditor(), editing: undefined });
+}
+
+/** Load a saved line into the editor; an unfinished new line is never lost. */
+export function editLine(
+  draft: OrderDraft,
+  plate: number,
+  line: number,
+): OrderDraft {
   const valid = parseDraft(draft);
   if (
     valid.submittedTicketId ||
-    valid.editingIndex === index ||
-    (valid.editingIndex === undefined && hasPendingServing(valid))
+    (valid.editing?.plate === plate && valid.editing.line === line) ||
+    (valid.editing === undefined && hasPendingLine(valid))
   )
     return valid;
-  if (!Number.isInteger(index) || !valid.servings[index])
-    throw new Error('Invalid serving being edited.');
+  const saved = valid.plates[plate]?.lines[line];
+  if (!Number.isInteger(plate) || !Number.isInteger(line) || !saved)
+    throw new Error('Invalid taco line being edited.');
   return parseDraft({
     ...valid,
-    editor: valid.servings[index],
-    editingIndex: index,
+    editor: saved,
+    editing: { plate, line },
+    activePlate: plate,
   });
 }
 
-/** Compare normalized menu selections, independent of selection order. */
-export function sameServing(a: ServingEditor, b: ServingEditor): boolean {
-  const key = (value: ServingEditor) => {
-    const s = parseServing(value, true);
-    return JSON.stringify([
-      [...s.flavors].sort((x, y) => (x.flavor < y.flavor ? -1 : 1)),
-      s.container,
-      [...s.toppings].sort(),
-    ]);
-  };
-  return key(a) === key(b);
+/** True when the editor still matches the saved line it is editing. */
+export function editUnchanged(draft: OrderDraft): boolean {
+  if (!draft.editing) return false;
+  const saved = draft.plates[draft.editing.plate].lines[draft.editing.line];
+  return (
+    saved.protein === draft.editor.protein &&
+    saved.quantity === draft.editor.quantity
+  );
 }
 
-/** Puts selections in current menu order; names no longer on the menu keep their order at the end. */
-export function orderByMenu<T extends ServingEditor>(
-  serving: T,
-  menu: Menu,
-): T {
+/** Adds `line` to `lines`, merging it into the same protein. */
+function mergeLine(
+  lines: readonly TacoLine[],
+  line: TacoLine,
+): readonly TacoLine[] {
+  const index = lines.findIndex((l) => l.protein === line.protein);
+  if (index < 0) return [...lines, line];
+  const quantity = lines[index].quantity + line.quantity;
+  if (quantity > maxQuantity)
+    throw new Error(
+      `A plate can hold at most ${maxQuantity} ${line.protein} tacos.`,
+    );
+  return lines.map((l, i) => (i === index ? { ...l, quantity } : l));
+}
+
+function withLimits(draft: OrderDraft): OrderDraft {
+  try {
+    return parseDraft(draft);
+  } catch (error) {
+    throw new Error(
+      `${(error as Error).message} Cancel the current line to print this order.`,
+    );
+  }
+}
+
+/** Save the editor's line to its plate, merging tacos of the same protein. */
+export function commitLine(draft: OrderDraft): OrderDraft {
+  const valid = unsubmitted(draft);
+  if (!valid.editor.protein) throw new Error('To add tacos: choose a protein.');
+  const line = parseLine(valid.editor);
+  const editing = valid.editing;
+  const target = editing ? editing.plate : valid.activePlate;
+  const linesFor = (lines: readonly TacoLine[]): readonly TacoLine[] => {
+    if (!editing) return mergeLine(lines, line);
+    const others = lines.filter((_, i) => i !== editing.line);
+    return others.some((l) => l.protein === line.protein)
+      ? mergeLine(others, line)
+      : lines.map((l, i) => (i === editing.line ? line : l));
+  };
+  const plates = valid.plates.map((plate, i) =>
+    i === target ? { ...plate, lines: linesFor(plate.lines) } : plate,
+  );
+  return withLimits({
+    ...valid,
+    plates,
+    editor: emptyEditor(),
+    editing: undefined,
+  });
+}
+
+export function removeLine(
+  draft: OrderDraft,
+  plate: number,
+  line: number,
+): OrderDraft {
+  const valid = unsubmitted(draft);
+  if (!valid.plates[plate]?.lines[line])
+    throw new Error('Invalid taco line being removed.');
+  const editing = valid.editing;
+  return parseDraft({
+    ...valid,
+    plates: valid.plates.map((p, i) =>
+      i === plate ? { ...p, lines: p.lines.filter((_, j) => j !== line) } : p,
+    ),
+    editor:
+      editing?.plate === plate && editing.line === line
+        ? emptyEditor()
+        : valid.editor,
+    editing:
+      editing?.plate !== plate
+        ? editing
+        : editing.line === line
+          ? undefined
+          : editing.line > line
+            ? { plate, line: editing.line - 1 }
+            : editing,
+  });
+}
+
+/** Turn a side on or off for one plate; it applies to every taco on it. */
+export function togglePlateSide(
+  draft: OrderDraft,
+  plate: number,
+  side: string,
+): OrderDraft {
+  const valid = unsubmitted(draft);
+  const target = valid.plates[plate];
+  if (!target) throw new Error('Invalid plate.');
+  const sides = target.sides.includes(side)
+    ? target.sides.filter((s) => s !== side)
+    : [...target.sides, side];
+  return parseDraft({
+    ...valid,
+    plates: valid.plates.map((p, i) => (i === plate ? { ...p, sides } : p)),
+  });
+}
+
+/**
+ * Start another plate. A complete new line goes to the current plate first;
+ * an edit must be saved or cancelled, and the current plate needs tacos.
+ */
+export function addPlate(draft: OrderDraft): OrderDraft {
+  let valid = unsubmitted(draft);
+  if (valid.editing) throw new Error('Save or cancel the line first.');
+  if (valid.editor.protein) valid = commitLine(valid);
+  if (!valid.plates[valid.activePlate].lines.length)
+    throw new Error(
+      `Add tacos to plate ${valid.activePlate + 1} before starting another.`,
+    );
+  if (valid.plates.length >= maxPlates)
+    throw new Error(`An order can contain at most ${maxPlates} plates.`);
+  return parseDraft({
+    ...valid,
+    plates: [...valid.plates, emptyPlate()],
+    activePlate: valid.plates.length,
+    editor: emptyEditor(),
+  });
+}
+
+/**
+ * Choose the plate for new lines; ignored while a saved line is being edited.
+ * A complete new line stays with the plate it was built for.
+ */
+export function selectPlate(draft: OrderDraft, plate: number): OrderDraft {
+  let valid = parseDraft(draft);
+  if (valid.submittedTicketId || valid.editing) return valid;
+  if (!valid.plates[plate]) throw new Error('Invalid plate.');
+  if (plate === valid.activePlate) return valid;
+  if (valid.editor.protein) valid = commitLine(valid);
+  return parseDraft({ ...valid, activePlate: plate });
+}
+
+/** Remove a plate with its lines and sides; the last plate is emptied instead. */
+export function removePlate(draft: OrderDraft, plate: number): OrderDraft {
+  const valid = unsubmitted(draft);
+  if (!valid.plates[plate]) throw new Error('Invalid plate.');
+  const plates =
+    valid.plates.length === 1
+      ? [emptyPlate()]
+      : valid.plates.filter((_, i) => i !== plate);
+  const shift = (index: number) =>
+    index > plate ? index - 1 : Math.min(index, plates.length - 1);
+  const editing = valid.editing;
+  const dropEdit = editing?.plate === plate;
+  return parseDraft({
+    ...valid,
+    plates,
+    activePlate: valid.plates.length === 1 ? 0 : shift(valid.activePlate),
+    editor: dropEdit ? emptyEditor() : valid.editor,
+    editing:
+      !editing || dropEdit
+        ? undefined
+        : { plate: shift(editing.plate), line: editing.line },
+  });
+}
+
+/** Move a saved line to another plate, where it takes that plate's sides. */
+export function moveLine(
+  draft: OrderDraft,
+  plate: number,
+  line: number,
+  toPlate: number,
+): OrderDraft {
+  const valid = unsubmitted(draft);
+  if (valid.editing) throw new Error('Save or cancel the line first.');
+  const moving = valid.plates[plate]?.lines[line];
+  if (!moving || !valid.plates[toPlate] || toPlate === plate)
+    throw new Error('Invalid taco line being moved.');
+  return parseDraft({
+    ...valid,
+    plates: valid.plates.map((p, i) =>
+      i === plate
+        ? { ...p, lines: p.lines.filter((_, j) => j !== line) }
+        : i === toPlate
+          ? { ...p, lines: mergeLine(p.lines, moving) }
+          : p,
+    ),
+  });
+}
+
+/**
+ * Puts each plate's lines and sides in current menu order; names no longer on
+ * the menu keep their order at the end. Lines keep their order during an edit
+ * so the edited position stays valid.
+ */
+export function orderByMenu(draft: OrderDraft, menu: Menu): OrderDraft {
   const rank = (category: ChoiceCategory) => {
     const names = menuNames(menu, category);
     return (name: string) => {
@@ -100,24 +325,28 @@ export function orderByMenu<T extends ServingEditor>(
       return index < 0 ? names.length : index;
     };
   };
-  const flavor = rank('flavor');
-  const topping = rank('topping');
-  return {
-    ...serving,
-    flavors: [...serving.flavors].sort(
-      (a, b) => flavor(a.flavor) - flavor(b.flavor),
-    ),
-    toppings: [...serving.toppings].sort((a, b) => topping(a) - topping(b)),
-  };
+  const protein = rank('protein');
+  const side = rank('side');
+  return parseDraft({
+    ...draft,
+    plates: draft.plates.map((plate) => ({
+      lines: draft.editing
+        ? plate.lines
+        : [...plate.lines].sort(
+            (a, b) => protein(a.protein) - protein(b.protein),
+          ),
+      sides: [...plate.sides].sort((a, b) => side(a) - side(b)),
+    })),
+  });
 }
 
 function choiceKeys(draft: OrderDraft): Set<string> {
   const keys = new Set<string>();
-  for (const s of [...draft.servings, draft.editor]) {
-    for (const { flavor } of s.flavors) keys.add(`flavor:${flavor}`);
-    if (s.container) keys.add(`container:${s.container}`);
-    for (const topping of s.toppings) keys.add(`topping:${topping}`);
+  for (const plate of draft.plates) {
+    for (const { protein } of plate.lines) keys.add(`protein:${protein}`);
+    for (const side of plate.sides) keys.add(`side:${side}`);
   }
+  if (draft.editor.protein) keys.add(`protein:${draft.editor.protein}`);
   return keys;
 }
 
@@ -138,83 +367,33 @@ export function newChoices(
     });
 }
 
-export function removeServing(draft: OrderDraft, index: number): OrderDraft {
-  const valid = parseDraft(draft);
-  if (!Number.isInteger(index) || !valid.servings[index])
-    throw new Error('Invalid serving being removed.');
-  if (valid.submittedTicketId)
-    throw new Error('This order is already submitted.');
-  return parseDraft({
-    ...valid,
-    servings: valid.servings.filter((_, i) => i !== index),
-    editor: valid.editingIndex === index ? emptyEditor() : valid.editor,
-    editingIndex:
-      valid.editingIndex === index
-        ? undefined
-        : valid.editingIndex !== undefined && valid.editingIndex > index
-          ? valid.editingIndex - 1
-          : valid.editingIndex,
-  });
-}
-
-/** Commit exactly one complete serving, replacing it when editing. */
-export function commitServing(draft: OrderDraft): OrderDraft {
-  const valid = parseDraft(draft);
-  if (valid.submittedTicketId)
-    throw new Error('This order is already submitted.');
-  const missing = [
-    ...(!valid.editor.flavors.length ? ['add at least one scoop'] : []),
-    ...(!valid.editor.container ? ['choose a container'] : []),
-  ];
-  if (missing.length)
-    throw new Error(`To finish this serving: ${missing.join(' and ')}.`);
-  const servings = [...valid.servings];
-  const serving = valid.editor as Serving;
-  if (valid.editingIndex !== undefined) servings[valid.editingIndex] = serving;
-  else {
-    if (servings.length >= 30)
-      throw new Error(
-        'An order can contain at most 30 servings. Cancel the current serving to print this order.',
-      );
-    servings.push(serving);
-  }
-  return parseDraft({
-    ...valid,
-    servings,
-    editor: emptyEditor(),
-    editingIndex: undefined,
-  });
-}
-
 /** Printing and preview use the same prospective order without changing the editor. */
 export function prepareDraftForPrint(draft: OrderDraft): OrderDraft {
   const valid = parseDraft(draft);
-  const prepared = hasPendingServing(valid) ? commitServing(valid) : valid;
-  if (!prepared.servings.length)
-    throw new Error(
-      'Add at least one scoop and choose a container to start your order.',
-    );
-  const probe = draftTicket(
+  const committed = hasPendingLine(valid) ? commitLine(valid) : valid;
+  const plates = committed.plates.filter((plate) => plate.lines.length);
+  if (!plates.length) throw new Error('Choose a protein to start your order.');
+  const prepared = parseDraft({ ...committed, plates, activePlate: 0 });
+  // The largest possible reference gives the widest blank-name label.
+  draftTicket(
     prepared,
     'I'.repeat(100),
     '2000-01-01T00:00:00.000Z',
     String(Number.MAX_SAFE_INTEGER),
   );
-  // The real ticket ID picks the blank-name label, so check the widest one.
-  if (!probe.customerName)
-    parseTicket({ ...probe, displayName: widestBlankNameLabel });
   return prepared;
 }
 
 export function newDraft(): OrderDraft {
   return parseDraft({
     name: '',
-    servings: [],
+    plates: [emptyPlate()],
+    activePlate: 0,
     editor: emptyEditor(),
   });
 }
 
-/** Drafts may have an incomplete editor, but committed servings are complete. */
+/** Drafts may hold an incomplete editor and empty plates; saved lines are complete. */
 export function parseDraft(value: unknown): OrderDraft {
   if (!value || typeof value !== 'object')
     throw new Error('Invalid order draft.');
@@ -222,15 +401,33 @@ export function parseDraft(value: unknown): OrderDraft {
   const name = cleanCustomerName(v.name, false);
   const reference =
     v.reference === undefined ? undefined : parseReference(v.reference);
-  if (!Array.isArray(v.servings) || v.servings.length > 30)
-    throw new Error('An order can contain at most 30 servings.');
   if (
-    v.editingIndex !== undefined &&
-    (!Number.isInteger(v.editingIndex) ||
-      v.editingIndex < 0 ||
-      v.editingIndex >= v.servings.length)
+    !Array.isArray(v.plates) ||
+    v.plates.length < 1 ||
+    v.plates.length > maxPlates
   )
-    throw new Error('Invalid serving being edited.');
+    throw new Error(`An order can contain 1–${maxPlates} plates.`);
+  const plates = Object.freeze(
+    Array.from(v.plates, (p: unknown) => parsePlate(p, true)),
+  );
+  checkOrderSize(plates);
+  if (
+    !Number.isInteger(v.activePlate) ||
+    v.activePlate < 0 ||
+    v.activePlate >= plates.length
+  )
+    throw new Error('Invalid active plate.');
+  let editing: LinePosition | undefined;
+  if (v.editing !== undefined) {
+    const { plate, line } = (v.editing ?? {}) as LinePosition;
+    if (
+      !Number.isInteger(plate) ||
+      !Number.isInteger(line) ||
+      !plates[plate]?.lines[line]
+    )
+      throw new Error('Invalid taco line being edited.');
+    editing = Object.freeze({ plate, line });
+  }
   if (
     v.submittedTicketId !== undefined &&
     (typeof v.submittedTicketId !== 'string' ||
@@ -243,9 +440,10 @@ export function parseDraft(value: unknown): OrderDraft {
   return Object.freeze({
     name,
     reference,
-    servings: Object.freeze(Array.from(v.servings, (s) => parseServing(s))),
-    editor: parseServing(v.editor, true),
-    editingIndex: v.editingIndex,
+    plates,
+    activePlate: v.activePlate,
+    editor: parseLine(v.editor, true),
+    editing,
     submittedTicketId: v.submittedTicketId,
   });
 }
@@ -257,19 +455,14 @@ export function draftTicket(
   reference = draft.reference,
 ): OrderTicket {
   const valid = parseDraft(draft);
-  if (
-    valid.editingIndex !== undefined ||
-    valid.editor.flavors.length ||
-    valid.editor.container ||
-    valid.editor.toppings.length
-  )
-    throw new Error('Add or cancel the serving before printing.');
+  if (hasPendingLine(valid))
+    throw new Error('Add or cancel the taco line before printing.');
   return parseTicket({
     schema: 2,
     id,
     createdAt,
     reference,
     customerName: valid.name,
-    servings: valid.servings,
+    plates: valid.plates,
   });
 }

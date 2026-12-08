@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 
-const name = `order-pad-volume-test-${randomUUID()}`;
+const name = `madres-order-pad-volume-test-${randomUUID()}`;
 const volume = `${name}-data`;
 function docker(args) {
   const result = spawnSync('docker', args, { encoding: 'utf8' });

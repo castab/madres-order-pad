@@ -7,7 +7,7 @@ import {
 } from '../printer-service/access-admin';
 import { defaultChoices, MemoryMenu } from './helpers/menu';
 
-const capability = 'fionasicecream.com/cap/order-pad-admin';
+const capability = 'madrestacoshop.com/cap/order-pad-admin';
 const granted = JSON.stringify({ [capability]: [{}] });
 const codes = [
   'K7QM4XTD9A',
@@ -370,7 +370,7 @@ test('shows the station header and lays out at phone and laptop widths', async (
     ).toBeVisible();
     expect(
       await page
-        .getByRole('img', { name: 'Fiona’s Ice Cream' })
+        .getByRole('img', { name: 'Madres Taco Shop' })
         .evaluate((img: HTMLImageElement) => img.naturalWidth),
     ).toBeGreaterThan(0);
     await expect(page.getByText(new URL(admin.url).host)).toBeVisible({
@@ -426,9 +426,9 @@ test('switches between the access-code and menu pages', async ({
     'aria-current',
     'page',
   );
-  expect(await names(page, 'Flavors')).toEqual([...defaultChoices.flavor]);
-  expect(await names(page, 'Toppings')).toEqual([...defaultChoices.topping]);
-  await expect(page.locator('#badge')).toHaveText('15 choices');
+  expect(await names(page, 'Proteins')).toEqual([...defaultChoices.protein]);
+  expect(await names(page, 'Sides')).toEqual([...defaultChoices.side]);
+  await expect(page.locator('#badge')).toHaveText('6 choices');
 });
 
 test('adds, edits, reorders and removes menu choices, each once', async ({
@@ -438,88 +438,83 @@ test('adds, edits, reorders and removes menu choices, each once', async ({
   await page.goto(admin.url + 'menu');
   const add = page.getByRole('button', { name: 'Add choice' });
   await expect(add).toBeDisabled();
-  await page.getByLabel('Category').selectOption('topping');
-  await addForm(page).getByLabel('Name').fill('Hot Fudge');
+  await page.getByLabel('Category').selectOption('side');
+  await addForm(page).getByLabel('Name').fill('Grilled jalapeños');
   await addForm(page)
     .getByLabel(/Description/)
-    .fill('Served warm.');
+    .fill('Served hot.');
   await add.click();
-  await expect(page.getByText('Hot Fudge added.')).toBeVisible();
+  await expect(page.getByText('Grilled jalapeños added.')).toBeVisible();
   await expect(addForm(page).getByLabel('Name')).toHaveValue('');
-  expect((await names(page, 'Toppings')).at(-1)).toBe('Hot Fudge');
-  await expect(page.getByText('Served warm.')).toBeVisible();
+  expect((await names(page, 'Sides')).at(-1)).toBe('Grilled jalapeños');
+  await expect(page.getByText('Served hot.')).toBeVisible();
   expect(admin.menu.menu.revision).toBe(1);
 
-  await page.getByRole('button', { name: 'Edit Vanilla' }).click();
+  await page.getByRole('button', { name: 'Edit Chicken' }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit choice' });
-  await dialog.getByLabel('Name').fill('French Vanilla');
+  await dialog.getByLabel('Name').fill('Pollo');
   await dialog.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByText('French Vanilla saved.')).toBeVisible();
+  await expect(page.getByText('Pollo saved.')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Move Chocolate Chip up' }).click();
-  await expect(page.getByText('Chocolate Chip moved up.')).toBeVisible();
-  expect(await names(page, 'Flavors')).toEqual([
-    'Chocolate',
-    'French Vanilla',
-    'Chocolate Chip',
-    'Strawberry',
+  await page.getByRole('button', { name: 'Move Adobada up' }).click();
+  await expect(page.getByText('Adobada moved up.')).toBeVisible();
+  expect(await names(page, 'Proteins')).toEqual([
+    'Asada',
+    'Pollo',
+    'Adobada',
+    'Chorizo',
   ]);
   await expect(
-    page.getByRole('button', { name: 'Move Chocolate up' }),
+    page.getByRole('button', { name: 'Move Asada up' }),
   ).toBeDisabled();
 
-  await page.getByRole('button', { name: 'Remove Strawberry' }).click();
-  const confirm = page.getByRole('dialog', { name: 'Remove Strawberry?' });
+  await page.getByRole('button', { name: 'Remove Chorizo' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Remove Chorizo?' });
   await confirm.getByRole('button', { name: 'Cancel' }).click();
-  expect(await names(page, 'Flavors')).toContain('Strawberry');
-  await page.getByRole('button', { name: 'Remove Strawberry' }).click();
-  await confirm.getByRole('button', { name: 'Remove flavor' }).click();
-  await expect(page.getByText('Strawberry removed.')).toBeVisible();
-  expect(await names(page, 'Flavors')).not.toContain('Strawberry');
+  expect(await names(page, 'Proteins')).toContain('Chorizo');
+  await page.getByRole('button', { name: 'Remove Chorizo' }).click();
+  await confirm.getByRole('button', { name: 'Remove protein' }).click();
+  await expect(page.getByText('Chorizo removed.')).toBeVisible();
+  expect(await names(page, 'Proteins')).not.toContain('Chorizo');
   expect(admin.menu.menu.revision).toBe(4);
   expect(admin.posts()).toBe(4);
 });
 
-test('keeps the last container and reports a menu changed elsewhere', async ({
+test('keeps the last protein and reports a menu changed elsewhere', async ({
   page,
   admin,
 }) => {
-  admin.menu.set({ flavor: ['Vanilla'], container: ['Cup'], topping: [] });
+  admin.menu.set({ protein: ['Asada'], side: [] });
   await page.goto(admin.url + 'menu');
-  await expect(page.getByRole('button', { name: 'Remove Cup' })).toBeDisabled();
   await expect(
-    page.getByRole('button', { name: 'Remove Vanilla' }),
+    page.getByRole('button', { name: 'Remove Asada' }),
   ).toBeDisabled();
-  await expect(page.getByText('No toppings on the menu.')).toBeVisible();
-  admin.menu.set({
-    flavor: ['Vanilla', 'Mint'],
-    container: ['Cup'],
-    topping: [],
-  });
-  await addForm(page).getByLabel('Name').fill('Pistachio');
+  await expect(page.getByText('No sides on the menu.')).toBeVisible();
+  admin.menu.set({ protein: ['Asada', 'Chicken'], side: [] });
+  await addForm(page).getByLabel('Name').fill('Carnitas');
   await page.getByRole('button', { name: 'Add choice' }).click();
   await expect(page.getByRole('alert')).toContainText(
     'The menu changed on another device. Nothing changed',
   );
-  await expect(addForm(page).getByLabel('Name')).toHaveValue('Pistachio');
+  await expect(addForm(page).getByLabel('Name')).toHaveValue('Carnitas');
   // The page reloads the menu after a refusal, so a second try succeeds.
-  expect(await names(page, 'Flavors')).toEqual(['Vanilla', 'Mint']);
+  expect(await names(page, 'Proteins')).toEqual(['Asada', 'Chicken']);
   await page.getByRole('button', { name: 'Add choice' }).click();
-  await expect(page.getByText('Pistachio added.')).toBeVisible();
+  await expect(page.getByText('Carnitas added.')).toBeVisible();
 });
 
 test('refuses a browser resend of a menu change', async ({ page, admin }) => {
   await page.goto(admin.url + 'menu');
-  await expect(page.locator('#badge')).toHaveText('15 choices');
+  await expect(page.locator('#badge')).toHaveText('6 choices');
   admin.dropReplies(1);
-  await page.getByRole('button', { name: 'Move Vanilla down' }).click();
+  await page.getByRole('button', { name: 'Move Asada down' }).click();
   await expect(page.getByRole('alert')).toContainText(
     'The station already received this request, so it wasn’t repeated. Check the menu before trying again.',
   );
   expect(admin.posts()).toBe(2);
   await expect
-    .poll(() => names(page, 'Flavors'))
-    .toEqual(['Chocolate', 'Strawberry', 'Vanilla', 'Chocolate Chip']);
+    .poll(() => names(page, 'Proteins'))
+    .toEqual(['Chicken', 'Asada', 'Chorizo', 'Adobada']);
 });
 
 test('reports a lost menu reply as possibly applied and never retries', async ({
@@ -527,9 +522,9 @@ test('reports a lost menu reply as possibly applied and never retries', async ({
   admin,
 }) => {
   await page.goto(admin.url + 'menu');
-  await expect(page.locator('#badge')).toHaveText('15 choices');
+  await expect(page.locator('#badge')).toHaveText('6 choices');
   admin.dropReplies(Infinity);
-  await page.getByRole('button', { name: 'Move Vanilla down' }).click();
+  await page.getByRole('button', { name: 'Move Asada down' }).click();
   const alert = page.getByRole('alert');
   await expect(alert).toContainText('The station didn’t answer');
   await expect(alert).toContainText(
@@ -547,7 +542,7 @@ test('lays out the menu page at phone width with touch-sized controls', async ({
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(admin.url + 'menu');
-  await expect(page.locator('#badge')).toHaveText('15 choices');
+  await expect(page.locator('#badge')).toHaveText('6 choices');
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
@@ -557,9 +552,9 @@ test('lays out the menu page at phone width with touch-sized controls', async ({
     page.getByRole('link', { name: 'Menu' }),
     page.getByLabel('Category'),
     addForm(page).getByLabel('Name'),
-    page.getByRole('button', { name: 'Move Vanilla up' }),
-    page.getByRole('button', { name: 'Edit Vanilla' }),
-    page.getByRole('button', { name: 'Remove Vanilla' }),
+    page.getByRole('button', { name: 'Move Asada up' }),
+    page.getByRole('button', { name: 'Edit Asada' }),
+    page.getByRole('button', { name: 'Remove Asada' }),
   ])
     expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 });

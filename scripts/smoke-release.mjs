@@ -10,7 +10,7 @@ if (!tarball || !font || !process.env.DATABASE_URL)
   throw new Error(
     'Usage: DATABASE_URL=… node scripts/smoke-release.mjs <tarball> <ttf font>',
   );
-const dir = await mkdtemp(join(tmpdir(), 'order-pad-smoke-'));
+const dir = await mkdtemp(join(tmpdir(), 'madres-order-pad-smoke-'));
 const root = join(dir, 'release');
 const port = '4199';
 const env = {
@@ -61,7 +61,7 @@ try {
   }
   // The updater bundle must load from the package; without a command it prints usage.
   const ops = spawnSync(node, [join(root, 'build-printer/ops.mjs')], { env });
-  if (!ops.stderr.toString().startsWith('Usage: order-pad-ops'))
+  if (!ops.stderr.toString().startsWith('Usage: madres-order-pad-ops'))
     throw new Error(`ops.mjs did not load: ${ops.stderr}`);
   server.kill('SIGTERM');
   await Promise.race([

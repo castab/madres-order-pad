@@ -42,11 +42,11 @@ export interface Paths {
   readonly units: string;
 }
 export const stationPaths: Paths = Object.freeze({
-  root: '/opt/order-pad',
-  state: '/var/lib/order-pad/updater',
-  backups: '/var/backups/order-pad',
-  config: '/etc/order-pad/updater.conf',
-  env: '/etc/order-pad/order-pad.env',
+  root: '/opt/madres-order-pad',
+  state: '/var/lib/madres-order-pad/updater',
+  backups: '/var/backups/madres-order-pad',
+  config: '/etc/madres-order-pad/updater.conf',
+  env: '/etc/madres-order-pad/madres-order-pad.env',
   units: '/etc/systemd/system',
 });
 export interface RunOptions {
@@ -76,7 +76,7 @@ interface State {
 export type Outcome =
   'outside-window' | 'up-to-date' | 'staged' | 'manual' | 'busy' | 'applied';
 
-const SERVICE = 'order-pad.service';
+const SERVICE = 'madres-order-pad.service';
 const MINUTE = 60000;
 const missing = (error: unknown) =>
   (error as NodeJS.ErrnoException).code === 'ENOENT';
@@ -186,7 +186,7 @@ export class Updater {
     const reason = await this.blocked();
     if (reason)
       throw new Error(
-        `Updates are blocked: ${reason} Fix the station, then run order-pad-ops unblock.`,
+        `Updates are blocked: ${reason} Fix the station, then run madres-order-pad-ops unblock.`,
       );
   }
   private windowLeft(config: UpdaterConfig) {
@@ -223,7 +223,7 @@ export class Updater {
     await this.stage(release, config);
     if (!config.autoApply) {
       this.host.log(
-        `${release.tag} is staged. Install it with: order-pad-ops apply ${release.tag}`,
+        `${release.tag} is staged. Install it with: madres-order-pad-ops apply ${release.tag}`,
       );
       return 'staged';
     }
@@ -251,7 +251,7 @@ export class Updater {
       {
         headers: {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'order-pad-updater',
+          'User-Agent': 'madres-order-pad-updater',
           'X-GitHub-Api-Version': '2022-11-28',
           ...(cached ? { 'If-None-Match': cached.etag } : {}),
         },
@@ -272,7 +272,7 @@ export class Updater {
     const asset = release.assets.find((a) => a.name === name);
     if (!asset) throw new Error(`${release.tag} has no ${name}.`);
     const response = await this.host.fetch(asset.url, {
-      headers: { 'User-Agent': 'order-pad-updater' },
+      headers: { 'User-Agent': 'madres-order-pad-updater' },
       signal: AbortSignal.timeout(30 * MINUTE),
     });
     if (!response.ok || !response.body)
@@ -409,7 +409,7 @@ export class Updater {
       const held = pending.filter((name) => manual.includes(name));
       if (held.length) {
         this.host.log(
-          `${tag} has migrations that need a person: ${held.join(', ')}. Read its release notes, then run: order-pad-ops apply ${tag} --allow-manual-migrations`,
+          `${tag} has migrations that need a person: ${held.join(', ')}. Read its release notes, then run: madres-order-pad-ops apply ${tag} --allow-manual-migrations`,
         );
         return 'manual';
       }
@@ -456,7 +456,7 @@ export class Updater {
         throw new Error(`Migrating to ${tag} failed; updates are blocked.`);
       }
     await this.point(tag);
-    const port = Number(env.ORDER_PAD_PORT ?? '4174');
+    const port = Number(env.ORDER_PAD_PORT ?? '4176');
     await this.host.run('systemctl', ['restart', SERVICE]);
     const state = await this.state();
     if (await this.healthy(port)) {
@@ -512,7 +512,7 @@ export class Updater {
     state.previous = undefined;
     state.failed = [...new Set([...state.failed, current])];
     await this.save(state);
-    if (!(await this.healthy(Number(env.ORDER_PAD_PORT ?? '4174')))) {
+    if (!(await this.healthy(Number(env.ORDER_PAD_PORT ?? '4176')))) {
       await this.block(
         `${previous} did not pass its health check after a rollback.`,
       );
@@ -555,9 +555,9 @@ export class Updater {
   /** Installed units are only replaced by the installer, so say when a release ships new ones. */
   private async compareUnits(tag: string) {
     for (const name of [
-      'order-pad.service',
-      'order-pad-update.service',
-      'order-pad-update.timer',
+      'madres-order-pad.service',
+      'madres-order-pad-update.service',
+      'madres-order-pad-update.timer',
     ]) {
       const [shipped, installed] = await Promise.all(
         [
@@ -567,7 +567,7 @@ export class Updater {
       );
       if (shipped !== installed) {
         this.host.log(
-          `${tag} ships a different ${name}. Refresh the units with: sudo bash /opt/order-pad/current/deploy/install-station.sh --release ${tag}`,
+          `${tag} ships a different ${name}. Refresh the units with: sudo bash /opt/madres-order-pad/current/deploy/install-station.sh --release ${tag}`,
         );
         return;
       }

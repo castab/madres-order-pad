@@ -62,22 +62,11 @@ describe('TSP143IIIU PassPRNT integration', () => {
   it('rejects oversized receipts before any handoff', () => {
     const large = {
       ...ticket,
-      servings: Array.from({ length: 30 }, () => ({
-        flavors: [
-          { flavor: 'Chocolate' as const, count: 1 },
-          { flavor: 'Vanilla' as const, count: 1 },
-          { flavor: 'Strawberry' as const, count: 1 },
-          { flavor: 'Chocolate Chip' as const, count: 1 },
-        ],
-        container: 'Cup' as const,
-        toppings: [
-          'Whipped cream',
-          'Gummy Bears',
-          'Caramel Sauce',
-          'Chocolate Sauce',
-          'Sliced Almonds',
-          'Maraschino Cherries',
-        ] as const,
+      plates: Array.from({ length: 20 }, () => ({
+        lines: [{ protein: 'Asada', quantity: 1 }],
+        sides: Array.from({ length: 50 }, (_, i) =>
+          `Side ${i}`.padEnd(40, 'x'),
+        ),
       })),
     };
     expect(() => receiptHtml(large, false)).toThrow('length limit');

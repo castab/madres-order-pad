@@ -28,6 +28,7 @@ import type { MenuSource } from './menu-database';
 import { menuBody } from '../src/lib/tickets/menu';
 import { parseStationCommand } from '../src/lib/storage/ticket-store';
 import { trackingDisabledCode } from '../src/lib/orders/features';
+import { tallyDayStart } from '../src/lib/orders/tally';
 
 export class BadRequest extends Error {
   constructor(
@@ -80,7 +81,7 @@ export function createApp({
   menu,
   auth,
   proxy = 'direct',
-
+  now = () => new Date(),
   pdfOutput,
 }: {
   origin: URL;
@@ -96,6 +97,7 @@ export function createApp({
     | 'subscribe'
     | 'stationChanged'
     | 'stationUncertain'
+    | 'tally'
   >;
   station: StationRepository;
   menu: MenuSource;
@@ -103,6 +105,8 @@ export function createApp({
   proxy?: 'direct' | 'cloudflare';
   trackingEnabled?: boolean;
   pdfOutput?: Pick<PdfOutput, 'check' | 'read'>;
+  /** The service clock; the tally day starts at 04:00 in its time zone. */
+  now?: () => Date;
 }) {
   const streams = new Set<OrderStream>();
   const server = createServer(async (req, res) => {
@@ -347,6 +351,17 @@ export function createApp({
       }
       if (req.method === 'GET' && path === '/api/features') {
         json(200, { trackingEnabled });
+        return;
+      }
+      // The taco tally is not the queue, so order tracking does not hide it.
+      if (req.method === 'GET' && path === '/api/tally') {
+        try {
+          json(200, await orders.tally(tallyDayStart(now()).toISOString()));
+        } catch {
+          json(503, {
+            error: 'Database unavailable. Restore Postgres and reload.',
+          });
+        }
         return;
       }
       if (

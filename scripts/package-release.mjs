@@ -17,7 +17,7 @@ const node = (await readFile('.node-version', 'utf8')).trim();
 if (!/^v24\.\d+\.\d+$/.test(node))
   throw new Error('.node-version must name a Node 24 release, like v24.21.0.');
 
-const name = `order-pad-${tag}-linux-x64`;
+const name = `madres-order-pad-${tag}-linux-x64`;
 const dist = 'dist';
 const stage = join(dist, name);
 const run = (program, args, options = {}) =>

@@ -30,7 +30,7 @@ it('changes with every draft edit, order, print outcome and sign-in, and only th
   snapshot = await station.mutate({
     revision: snapshot.revision,
     operation: 'saveDraft',
-    draft: parseDraft({ ...snapshot.draft, servings: ticket.servings }),
+    draft: parseDraft({ ...snapshot.draft, plates: ticket.plates }),
   });
   await changed();
   const attempt = {

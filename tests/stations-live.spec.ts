@@ -79,7 +79,7 @@ test('two authenticated browsers edit independently, serialize prints, and recov
     ).toBeVisible();
     const cookiesA = await a.cookies();
     const cookie = cookiesA.find(
-      (cookie) => cookie.name === '__Host-order-pad-browser',
+      (cookie) => cookie.name === '__Host-madres-browser',
     )!;
     expect(cookie).toMatchObject({
       secure: true,
@@ -88,35 +88,25 @@ test('two authenticated browsers edit independently, serialize prints, and recov
     });
     expect(
       (await b.cookies()).find(
-        (cookie) => cookie.name === '__Host-order-pad-browser',
+        (cookie) => cookie.name === '__Host-madres-browser',
       )?.value,
     ).not.toBe(cookie.value);
     const configure = async (
       page: typeof first,
       customer: string,
-      flavor: string,
+      protein: string,
     ) => {
       await name(page).fill(customer);
-      await page
-        .getByRole('button', {
-          name: 'Add a ' + flavor + ' scoop',
-          exact: true,
-        })
-        .click();
-      await page.getByRole('button', { name: 'Cup', exact: true }).click();
+      await page.getByRole('button', { name: protein, exact: true }).click();
     };
     await Promise.all([
-      configure(first, 'Alice', 'Vanilla'),
-      configure(second, 'Bob', 'Chocolate'),
+      configure(first, 'Alice', 'Asada'),
+      configure(second, 'Bob', 'Chorizo'),
     ]);
-    await first
-      .getByRole('button', { name: 'Print order', exact: true })
-      .click();
+    await first.getByRole('button', { name: /^Print order/ }).click();
     await firstSubmission;
     await expect(name(second)).toHaveValue('Bob');
-    await second
-      .getByRole('button', { name: 'Print order', exact: true })
-      .click();
+    await second.getByRole('button', { name: /^Print order/ }).click();
     await expect
       .poll(async () => (await repository.list('open')).length)
       .toBe(2);

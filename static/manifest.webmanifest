@@ -1,12 +1,12 @@
 {
   "id": "/",
-  "name": "Fiona's Order Pad",
+  "name": "Madres Order Pad",
   "short_name": "Order Pad",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#ede5d3",
-  "theme_color": "#5f5b40",
+  "background_color": "#fff8f5",
+  "theme_color": "#7a6241",
   "icons": [
     {
       "src": "/icon-192.png",

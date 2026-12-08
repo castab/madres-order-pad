@@ -18,6 +18,7 @@ import { AuthError, authPosts, type Authentication } from './auth';
 import { parseMenu } from '../src/lib/tickets/menu';
 import { newDraft } from '../src/lib/tickets/order';
 import { sampleTicket } from '../src/lib/tickets/ticket';
+import { tallyDayStart } from '../src/lib/orders/tally';
 
 const closers: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -28,6 +29,7 @@ async function app(
   authentication: Authentication = testAuth(),
   proxy: 'direct' | 'cloudflare' = 'direct',
   pdfMode = false,
+  now = () => new Date('2026-10-12T19:00:00.000Z'),
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'order-pad-http-'));
   closers.push(() => rm(directory, { recursive: true, force: true }));
@@ -72,6 +74,7 @@ async function app(
     trackingEnabled,
     station,
     menu: station.menu,
+    now,
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   closers.push(
@@ -212,7 +215,7 @@ async function capture(
           draft: {
             ...newDraft(),
             name: ticket.customerName ?? '',
-            servings: ticket.servings,
+            plates: ticket.plates,
           },
         }),
         headers,
@@ -623,6 +626,48 @@ it('closing the HTTP server disconnects SSE clients and releases subscriptions',
   closers.splice(closers.length - 2, 1);
 });
 
+it('tallies tacos sent since the start of the station day, whether or not tracking is on', async () => {
+  const now = new Date('2026-10-12T19:00:00.000Z');
+  const { send, orders } = await app(
+    false,
+    testAuth(),
+    'direct',
+    false,
+    () => now,
+  );
+  const since = tallyDayStart(now).toISOString();
+  const empty = await send('/api/tally');
+  expect(empty.status).toBe(200);
+  expect(empty.cache).toBe('no-store');
+  expect(JSON.parse(empty.body)).toEqual({ since, tacos: 0, byProtein: [] });
+  const today = sampleTicket(
+    'today',
+    new Date(now.getTime() - 60_000).toISOString(),
+  );
+  const yesterday = sampleTicket(
+    'yesterday',
+    new Date(Date.parse(since) - 60_000).toISOString(),
+  );
+  await orders.upsert(today);
+  await orders.upsert(today);
+  await orders.upsert(yesterday);
+  await orders.setStatus('today', 'done');
+  expect(JSON.parse((await send('/api/tally')).body)).toEqual({
+    since,
+    tacos: 7,
+    byProtein: [
+      { protein: 'Asada', count: 3 },
+      { protein: 'Adobada', count: 2 },
+      { protein: 'Chicken', count: 1 },
+      { protein: 'Chorizo', count: 1 },
+    ],
+  });
+  vi.spyOn(orders, 'tally').mockRejectedValue(new Error('down'));
+  const failed = await send('/api/tally');
+  expect(failed.status).toBe(503);
+  expect(JSON.parse(failed.body).error).toContain('Database unavailable');
+});
+
 it('reports the default enabled flag independently of printer readiness', async () => {
   const { send, check } = await app();
   check.mockRejectedValue(new Error('Printer unavailable'));
@@ -733,8 +778,8 @@ it('serves the current menu and its revision, and refuses newly picked choices t
   const menu = await send('/api/menu');
   expect(menu.cache).toBe('no-store');
   expect(
-    parseMenu(JSON.parse(menu.body)).flavor.map((c) => c.data.displayName),
-  ).toEqual(['Chocolate', 'Vanilla', 'Strawberry', 'Chocolate Chip']);
+    parseMenu(JSON.parse(menu.body)).protein.map((c) => c.data.displayName),
+  ).toEqual(['Asada', 'Chicken', 'Chorizo', 'Adobada']);
 
   let state = JSON.parse((await send('/api/station')).body);
   const save = async (draft: unknown) => {
@@ -750,41 +795,34 @@ it('serves the current menu and its revision, and refuses newly picked choices t
     if (reply.status === 200) state = JSON.parse(reply.body);
     return reply;
   };
-  const strawberry = {
+  const chorizo = {
     ...newDraft(),
-    editor: {
-      flavors: [{ flavor: 'Strawberry', count: 1 }],
-      container: 'Cup',
-      toppings: [],
-    },
+    editor: { protein: 'Chorizo', quantity: 1 },
   };
-  expect((await save(strawberry)).status).toBe(200);
-  station.menu.set({ flavor: ['Vanilla'], container: ['Cup'] });
+  expect((await save(chorizo)).status).toBe(200);
+  station.menu.set({ protein: ['Asada'], side: ['Grilled onions'] });
   expect(JSON.parse((await send('/api/database')).body).menuRevision).toBe(1);
 
   // A retired pick already in the draft stays, and more of it is not new.
   const more = {
-    ...strawberry,
+    ...chorizo,
     name: 'Pat',
-    editor: {
-      ...strawberry.editor,
-      flavors: [{ flavor: 'Strawberry', count: 2 }],
-    },
+    editor: { protein: 'Chorizo', quantity: 2 },
   };
   expect((await save(more)).status).toBe(200);
   const refused = await save({
     ...more,
-    editor: { ...more.editor, toppings: ['Gummy Bears'] },
+    plates: [{ lines: [], sides: ['Grilled peppers'] }],
   });
   expect(refused.status).toBe(409);
   expect(JSON.parse(refused.body)).toEqual({
     error:
-      '“Gummy Bears” is no longer on the menu. Reload to get the current menu. Nothing was saved.',
+      '“Grilled peppers” is no longer on the menu. Reload to get the current menu. Nothing was saved.',
     code: 'off-menu',
   });
-  expect((await station.load()).draft.editor.toppings).toEqual([]);
+  expect((await station.load()).draft.plates[0].sides).toEqual([]);
 
-  // The retired flavor still prints.
+  // The retired protein still prints.
   const started = await send(
     '/api/station',
     JSON.stringify({
@@ -801,8 +839,8 @@ it('serves the current menu and its revision, and refuses newly picked choices t
     headers,
   );
   expect(started.status).toBe(200);
-  expect(JSON.parse(started.body).saved.ticket.servings[0].flavors).toEqual([
-    { flavor: 'Strawberry', count: 2 },
+  expect(JSON.parse(started.body).saved.ticket.plates[0].lines).toEqual([
+    { protein: 'Chorizo', quantity: 2 },
   ]);
 });
 
@@ -847,7 +885,7 @@ it('issues a private workspace cookie and rejects missing-cookie writes without 
   );
   const foreign = await send('/api/print', payload, {
     ...headers,
-    Cookie: '__Host-order-pad-browser=' + 'f'.repeat(64),
+    Cookie: '__Host-madres-browser=' + 'f'.repeat(64),
   });
   expect(foreign.status).toBe(409);
   expect(print).not.toHaveBeenCalled();
@@ -870,6 +908,7 @@ it('requires authentication for every operational route and protected page, incl
     '/api/menu',
     '/api/printer',
     '/api/features',
+    '/api/tally',
     '/api/orders',
     '/api/orders/events',
   ]) {
@@ -921,7 +960,7 @@ it('guards every authentication POST and provides no HTTP access-code administra
   // Access administration exists only on the separate tailnet socket listener.
   const tailnet = {
     'Tailscale-App-Capabilities': JSON.stringify({
-      'fionasicecream.com/cap/order-pad-admin': [{}],
+      'madrestacoshop.com/cap/order-pad-admin': [{}],
     }),
   };
   for (const body of [undefined, '{"command":"mint","confirm":true}'])
@@ -950,8 +989,7 @@ it('sets secure authentication cookies and returns rate-limit Retry-After header
   expect(
     cookies.some(
       (c) =>
-        c.startsWith('__Host-order-pad-session=') &&
-        c.includes('Max-Age=28800'),
+        c.startsWith('__Host-madres-session=') && c.includes('Max-Age=28800'),
     ),
   ).toBe(true);
   for (const cookie of cookies)
@@ -1061,7 +1099,7 @@ it('serves saved PDFs only to the owning workspace, without rendering or printin
   expect(
     (
       await send('/api/receipts/attempt-1.pdf', undefined, {
-        Cookie: '__Host-order-pad-browser=' + 'f'.repeat(64),
+        Cookie: '__Host-madres-browser=' + 'f'.repeat(64),
       })
     ).status,
   ).toBe(404);

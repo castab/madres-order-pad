@@ -2,24 +2,24 @@ import { assertPrintable } from './format';
 import { maxChoicesPerCategory, parseChoiceName } from './menu';
 
 // Menu names come from the database; tickets keep whatever name was chosen.
-export type Flavor = string;
-export type Container = string;
-export type Topping = string;
-export const maxScoopsPerServing = 5;
-export const maxServings = 30;
-export interface FlavorCount {
-  readonly flavor: Flavor;
-  readonly count: number;
+export type Protein = string;
+export type Side = string;
+export const maxPlates = 20;
+export const maxLines = 30;
+export const maxTacos = 100;
+export const maxQuantity = 50;
+export interface TacoLine {
+  readonly protein: Protein;
+  readonly quantity: number;
 }
-export interface Serving {
-  readonly flavors: readonly FlavorCount[];
-  readonly container: Container;
-  readonly toppings: readonly Topping[];
+/** Tacos served together; sides modify the whole plate, not single tacos. */
+export interface Plate {
+  readonly lines: readonly TacoLine[];
+  readonly sides: readonly Side[];
 }
-export interface ServingEditor {
-  readonly flavors: readonly FlavorCount[];
-  readonly container: Container | '';
-  readonly toppings: readonly Topping[];
+export interface LineEditor {
+  readonly protein: Protein | '';
+  readonly quantity: number;
 }
 export interface OrderTicket {
   readonly schema: 2;
@@ -28,76 +28,8 @@ export interface OrderTicket {
   readonly reference: string;
   readonly customerName?: string;
   readonly displayName: string;
-  readonly servings: readonly Serving[];
+  readonly plates: readonly Plate[];
 }
-const ADJ = [
-  'Happy',
-  'Sunny',
-  'Jolly',
-  'Cheery',
-  'Lucky',
-  'Cozy',
-  'Breezy',
-  'Bouncy',
-  'Friendly',
-  'Merry',
-  'Peppy',
-  'Snazzy',
-  'Bubbly',
-  'Chipper',
-  'Dandy',
-  'Dreamy',
-  'Fancy',
-  'Fluffy',
-  'Frosty',
-  'Giggly',
-  'Gleeful',
-  'Golden',
-  'Groovy',
-  'Jazzy',
-  'Perky',
-  'Plucky',
-  'Rosy',
-  'Silly',
-  'Sparkly',
-  'Spunky',
-  'Zesty',
-  'Zippy',
-];
-const NOUN = [
-  'Sprinkle',
-  'Waffle',
-  'Cherry',
-  'Scoop',
-  'Sundae',
-  'Cone',
-  'Swirl',
-  'Fudge',
-  'Gumdrop',
-  'Almond',
-  'Caramel',
-  'Gummy Bear',
-  'Biscuit',
-  'Brownie',
-  'Cookie',
-  'Cupcake',
-  'Float',
-  'Honeycomb',
-  'Jellybean',
-  'Lollipop',
-  'Macaron',
-  'Malt',
-  'Marshmallow',
-  'Meringue',
-  'Milkshake',
-  'Muffin',
-  'Pancake',
-  'Pretzel',
-  'Pudding',
-  'Snow Cone',
-  'Toffee',
-  'Truffle',
-];
 const controls = /[\p{Cc}\u2028\u2029]/u;
 
 function text(value: unknown, label: string, limit: number): string {
@@ -125,90 +57,99 @@ export function parseReference(value: unknown): string {
     throw new Error('Order reference must be a positive safe integer.');
   return String(Number(value)).padStart(4, '0');
 }
-/** Derives the label from the random ticket ID, so it is unpredictable per order yet stable for that ticket. */
-export function blankNameLabel(ticketId: string): string {
-  if (typeof ticketId !== 'string' || !ticketId)
-    throw new Error('Invalid label ticket ID.');
-  // FNV-1a, then a Murmur3 finalizer so the power-of-two pick uses every bit.
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < ticketId.length; i++)
-    hash = Math.imul(hash ^ ticketId.charCodeAt(i), 0x01000193);
-  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
-  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
-  const pick = ((hash ^ (hash >>> 16)) >>> 0) % (ADJ.length * NOUN.length);
-  return `${ADJ[Math.floor(pick / NOUN.length)]} ${NOUN[pick % NOUN.length]}`;
+/** The name shown for an order without a customer name: its own number. */
+export function orderNumberName(reference: string): string {
+  return `Order #${parseReference(reference)}`;
 }
-const longest = (words: readonly string[]) =>
-  words.reduce((a, b) => (b.length > a.length ? b : a));
-/** The longest possible label; tests check no other label prints taller. */
-export const widestBlankNameLabel = `${longest(ADJ)} ${longest(NOUN)}`;
-export const blankNameLabels: readonly string[] = Object.freeze(
-  ADJ.flatMap((adjective) => NOUN.map((noun) => `${adjective} ${noun}`)),
-);
-export function totalScoops(serving: Pick<ServingEditor, 'flavors'>): number {
-  return serving.flavors.reduce((total, portion) => total + portion.count, 0);
+export function totalTacos(plates: readonly Pick<Plate, 'lines'>[]): number {
+  return plates.reduce(
+    (total, plate) =>
+      total + plate.lines.reduce((n, line) => n + line.quantity, 0),
+    0,
+  );
+}
+/** Taco counts per protein in first-seen order across plates. */
+export function tacosByProtein(
+  plates: readonly Pick<Plate, 'lines'>[],
+): readonly { readonly protein: Protein; readonly count: number }[] {
+  const counts = new Map<Protein, number>();
+  for (const plate of plates)
+    for (const line of plate.lines)
+      counts.set(line.protein, (counts.get(line.protein) ?? 0) + line.quantity);
+  return [...counts].map(([protein, count]) => ({ protein, count }));
+}
+
+function parseQuantity(value: unknown): number {
+  if (
+    !Number.isInteger(value) ||
+    (value as number) < 1 ||
+    (value as number) > maxQuantity
+  )
+    throw new Error(
+      `Taco quantities must be whole numbers from 1 to ${maxQuantity}.`,
+    );
+  return value as number;
+}
+
+/** A taco line, or the line editor when `partial` (no protein chosen yet). */
+export function parseLine(value: unknown, partial: true): LineEditor;
+export function parseLine(value: unknown, partial?: false): TacoLine;
+export function parseLine(value: unknown, partial = false): LineEditor {
+  if (!value || typeof value !== 'object')
+    throw new Error('Invalid taco line.');
+  const raw = value as Record<string, unknown>;
+  let protein: Protein | '' = '';
+  if (!(partial && raw.protein === '')) {
+    try {
+      protein = parseChoiceName(raw.protein, 'Protein');
+    } catch {
+      throw new Error('Choose a protein.');
+    }
+  }
+  return Object.freeze({ protein, quantity: parseQuantity(raw.quantity) });
 }
 
 /**
- * Shared serving validation; only the editor may omit scoops or its container.
- * It checks shape, not the current menu, so stored tickets with retired names
- * still parse, and it keeps the order the builder chose.
+ * Shared plate validation. It checks shape, not the current menu, so stored
+ * tickets with retired names still parse, and it keeps the order given.
+ * Only a draft (`partial`) may hold a plate with no tacos yet.
  */
-export function parseServing(value: unknown, partial: true): ServingEditor;
-export function parseServing(value: unknown, partial?: false): Serving;
-export function parseServing(value: unknown, partial = false): ServingEditor {
-  if (!value || typeof value !== 'object') throw new Error('Invalid serving.');
+export function parsePlate(value: unknown, partial = false): Plate {
+  if (!value || typeof value !== 'object') throw new Error('Invalid plate.');
   const raw = value as Record<string, unknown>;
   if (
-    !Array.isArray(raw.flavors) ||
-    raw.flavors.length > maxScoopsPerServing ||
-    (!partial && !raw.flavors.length)
+    !Array.isArray(raw.lines) ||
+    raw.lines.length > maxLines ||
+    (!partial && !raw.lines.length)
   )
-    throw new Error('Add at least one scoop; each serving needs 1–5 scoops.');
-  const flavors = Array.from(raw.flavors, (value: unknown) => {
-    if (!value || typeof value !== 'object')
-      throw new Error('Invalid flavor count.');
-    const portion = value as Record<string, unknown>;
-    const flavor = parseChoiceName(portion.flavor, 'Flavor');
-    if (
-      !Number.isInteger(portion.count) ||
-      (portion.count as number) < 1 ||
-      (portion.count as number) > maxScoopsPerServing
-    )
-      throw new Error('Scoop counts must be whole numbers from 1 to 5.');
-    return Object.freeze({ flavor, count: portion.count as number });
-  });
-  if (new Set(flavors.map((p) => p.flavor)).size !== flavors.length)
-    throw new Error('Each flavor can appear only once per serving.');
-  if (totalScoops({ flavors }) > maxScoopsPerServing)
-    throw new Error('A serving can contain at most 5 scoops.');
-  let container: Container | '' = '';
-  if (!(partial && raw.container === '')) {
+    throw new Error('Add at least one taco to each plate.');
+  const lines = Array.from(raw.lines, (line: unknown) => parseLine(line));
+  if (new Set(lines.map((l) => l.protein)).size !== lines.length)
+    throw new Error('Each protein can appear only once per plate.');
+  if (!Array.isArray(raw.sides) || raw.sides.length > maxChoicesPerCategory)
+    throw new Error('Invalid sides.');
+  const sides = Array.from(raw.sides, (side: unknown) => {
     try {
-      container = parseChoiceName(raw.container, 'Container');
+      return parseChoiceName(side, 'Side');
     } catch {
-      throw new Error('Choose a container.');
-    }
-  }
-  if (
-    !Array.isArray(raw.toppings) ||
-    raw.toppings.length > maxChoicesPerCategory
-  )
-    throw new Error('Invalid toppings.');
-  const toppings = Array.from(raw.toppings, (t: unknown) => {
-    try {
-      return parseChoiceName(t, 'Topping');
-    } catch {
-      throw new Error('Invalid toppings.');
+      throw new Error('Invalid sides.');
     }
   });
-  if (new Set(toppings).size !== toppings.length)
-    throw new Error('Invalid toppings.');
+  if (new Set(sides).size !== sides.length) throw new Error('Invalid sides.');
   return Object.freeze({
-    flavors: Object.freeze(flavors),
-    container,
-    toppings: Object.freeze(toppings),
+    lines: Object.freeze(lines),
+    sides: Object.freeze(sides),
   });
+}
+
+/** Order-wide limits shared by tickets and drafts. */
+export function checkOrderSize(plates: readonly Plate[]): void {
+  if (plates.length > maxPlates)
+    throw new Error(`An order can contain at most ${maxPlates} plates.`);
+  if (plates.reduce((n, p) => n + p.lines.length, 0) > maxLines)
+    throw new Error(`An order can contain at most ${maxLines} taco lines.`);
+  if (totalTacos(plates) > maxTacos)
+    throw new Error(`An order can contain at most ${maxTacos} tacos.`);
 }
 
 /** Single ticket entry point for input and storage; resolves names once and freezes deeply. */
@@ -227,18 +168,18 @@ export function parseTicket(value: unknown): OrderTicket {
   )
     throw new Error('Invalid ticket timestamp.');
   if (
-    !Array.isArray(v.servings) ||
-    v.servings.length < 1 ||
-    v.servings.length > maxServings
+    !Array.isArray(v.plates) ||
+    v.plates.length < 1 ||
+    v.plates.length > maxPlates
   )
-    throw new Error('A ticket needs 1–30 servings.');
+    throw new Error(`A ticket needs 1–${maxPlates} plates.`);
   const customerName =
     v.customerName === undefined
       ? undefined
       : cleanCustomerName(v.customerName) || undefined;
   const displayName =
     v.displayName === undefined
-      ? (customerName ?? blankNameLabel(id))
+      ? (customerName ?? orderNumberName(reference))
       : text(v.displayName, 'Display name', 80);
   if (customerName && displayName !== customerName)
     throw new Error('Display name must match the customer name.');
@@ -249,8 +190,9 @@ export function parseTicket(value: unknown): OrderTicket {
     reference,
     customerName,
     displayName,
-    servings: Object.freeze(Array.from(v.servings, (s) => parseServing(s))),
+    plates: Object.freeze(Array.from(v.plates, (p) => parsePlate(p))),
   });
+  checkOrderSize(ticket.plates);
   assertPrintable(ticket);
   return ticket;
 }
@@ -261,27 +203,21 @@ export function sampleTicket(id: string, createdAt: string): OrderTicket {
     createdAt,
     reference: '0043',
     customerName: 'Maria',
-    servings: [
+    plates: [
       {
-        flavors: [
-          { flavor: 'Strawberry', count: 1 },
-          { flavor: 'Chocolate Chip', count: 2 },
+        lines: [
+          { protein: 'Asada', quantity: 2 },
+          { protein: 'Chorizo', quantity: 1 },
         ],
-        container: 'Sugar Cone',
-        toppings: ['Whipped cream', 'Chocolate Sauce'],
+        sides: ['Grilled onions', 'Grilled peppers'],
       },
+      { lines: [{ protein: 'Chicken', quantity: 1 }], sides: [] },
       {
-        flavors: [{ flavor: 'Vanilla', count: 1 }],
-        container: 'Cup',
-        toppings: [],
-      },
-      {
-        flavors: [
-          { flavor: 'Chocolate', count: 1 },
-          { flavor: 'Vanilla', count: 1 },
+        lines: [
+          { protein: 'Asada', quantity: 1 },
+          { protein: 'Adobada', quantity: 2 },
         ],
-        container: 'Cake Cone',
-        toppings: ['Gummy Bears'],
+        sides: ['Grilled onions'],
       },
     ],
   });

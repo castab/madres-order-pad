@@ -10,7 +10,7 @@ import {
   parseTicket,
   sampleTicket,
   type OrderTicket,
-  type Serving,
+  type Plate,
 } from '../src/lib/tickets/ticket';
 import {
   parseOrder,
@@ -25,56 +25,42 @@ test.use({
 const now = '2026-10-12T19:00:00.000Z';
 const before = (minutes: number) =>
   new Date(Date.parse(now) - minutes * 60000).toISOString();
-const serving = (
-  flavor: Serving['flavors'][number]['flavor'],
-  count = 1,
-  container: Serving['container'] = 'Cup',
-  toppings: Serving['toppings'] = [],
-): Serving => ({ flavors: [{ flavor, count }], container, toppings });
+const plate = (lines: [string, number][], sides: string[] = []): Plate => ({
+  lines: lines.map(([protein, quantity]) => ({ protein, quantity })),
+  sides,
+});
 function fixtures(): QueueOrder[] {
   const values = [
     {
       reference: '0040',
-      customerName: 'Happy Sprinkle',
-      servings: [
-        serving('Chocolate', 2, 'Cup', [
-          'Chocolate Sauce',
-          'Maraschino Cherries',
+      customerName: 'Pat',
+      plates: [
+        plate([['Asada', 2]], ['Grilled onions', 'Grilled peppers']),
+        plate([
+          ['Chicken', 1],
+          ['Chorizo', 1],
         ]),
-        {
-          ...serving('Vanilla', 1, 'Cake Cone'),
-          flavors: [
-            { flavor: 'Vanilla', count: 1 },
-            { flavor: 'Strawberry', count: 1 },
-          ],
-        },
       ],
     },
     {
       reference: '0041',
       customerName: 'Dana',
-      servings: [
-        serving('Chocolate Chip', 1, 'Sugar Cone', ['Sliced Almonds']),
-      ],
+      plates: [plate([['Adobada', 1]], ['Grilled onions'])],
     },
     {
+      // No customer name: the card shows only the order number.
       reference: '0042',
-      customerName: 'Lucky Waffle',
-      servings: [
-        serving('Vanilla', 3, 'Cup', [
-          'Whipped cream',
-          'Caramel Sauce',
-          'Maraschino Cherries',
-        ]),
-        serving('Strawberry'),
-        {
-          ...serving('Chocolate', 1, 'Sugar Cone', ['Gummy Bears']),
-          flavors: [
-            { flavor: 'Chocolate', count: 1 },
-            { flavor: 'Chocolate Chip', count: 1 },
+      plates: [
+        plate(
+          [
+            ['Asada', 3],
+            ['Chorizo', 1],
           ],
-        },
-        serving('Vanilla', 1, 'Cake Cone'),
+          ['Grilled peppers'],
+        ),
+        plate([['Chicken', 1]]),
+        plate([['Adobada', 2]], ['Grilled onions']),
+        plate([['Asada', 1]]),
       ],
     },
     sampleTicket('t43', before(1)),
@@ -97,8 +83,8 @@ function fixtures(): QueueOrder[] {
       id: 't39',
       createdAt: before(18),
       reference: '0039',
-      customerName: 'Jolly Cone',
-      servings: [serving('Vanilla')],
+      customerName: 'Lupe',
+      plates: [plate([['Asada', 1]])],
     }),
     submittedAt: before(18),
     status: 'done',
@@ -112,6 +98,18 @@ async function backend(
 ) {
   await context.route('**/api/features', (route) =>
     route.fulfill({ json: { trackingEnabled: true } }),
+  );
+  await context.route('**/api/tally', (route) =>
+    route.fulfill({
+      json: {
+        since: '2026-10-12T11:00:00.000Z',
+        tacos: 42,
+        byProtein: [
+          { protein: 'Asada', count: 30 },
+          { protein: 'Chicken', count: 12 },
+        ],
+      },
+    }),
   );
   const records = new Map(initial.map((order) => [order.ticket.id, order]));
   const publications: OrderTicket[] = [];
@@ -328,7 +326,7 @@ async function backend(
   };
 }
 
-test('queue matches the reference: oldest-first cards, totals, menu details, local times and wait badges', async ({
+test('queue matches the reference: oldest-first cards, totals, plates, local times and wait badges', async ({
   page,
   context,
 }, testInfo) => {
@@ -336,33 +334,31 @@ test('queue matches the reference: oldest-first cards, totals, menu details, loc
   await page.clock.install({ time: new Date(now) });
   await page.goto('/queue/');
   const card = (reference: string) =>
-    page.getByRole('article', { name: new RegExp(`^Order #${reference} `) });
+    page.getByRole('article', {
+      name: new RegExp(`^Order #${reference}( |$)`),
+    });
   await expect(page.getByRole('article')).toHaveCount(4);
-  await expect(card('0040')).toHaveAttribute(
-    'aria-label',
-    'Order #0040 · Happy Sprinkle',
-  );
+  await expect(card('0040')).toHaveAttribute('aria-label', 'Order #0040 · Pat');
   await expect(card('0041')).toHaveAttribute(
     'aria-label',
     'Order #0041 · Dana',
   );
-  await expect(card('0042')).toHaveAttribute(
-    'aria-label',
-    'Order #0042 · Lucky Waffle',
-  );
+  await expect(card('0042')).toHaveAttribute('aria-label', 'Order #0042');
   await expect(card('0043')).toHaveAttribute(
     'aria-label',
     'Order #0043 · Maria',
   );
   const totals = page.getByLabel('Queue totals');
   await expect(totals).toContainText('4');
-  await expect(totals).toContainText('10');
+  await expect(totals).toContainText('20');
+  await expect(totals).toContainText('tacos to make');
   await expect(totals).toContainText('12m');
-  await expect(card('0040').getByLabel('Wait 12 min')).toHaveClass(/rust/);
-  await expect(card('0041').getByLabel('Wait 7 min')).toHaveClass(/olive/);
-  await expect(card('0042').getByLabel('Wait 4 min')).toHaveClass(/moss/);
+  await expect(card('0040').getByLabel('Wait 12 min')).toHaveClass(/late/);
+  await expect(card('0041').getByLabel('Wait 7 min')).toHaveClass(/waiting/);
+  await expect(card('0042').getByLabel('Wait 4 min')).toHaveClass(/fresh/);
   await expect(card('0040').locator('time')).toHaveText('11:48 AM');
-  await expect(card('0043')).toContainText('3 scoops · Sugar Cone');
+  await expect(card('0043')).toContainText('Plate 1 of 3 · 3 tacos');
+  await expect(card('0041')).not.toContainText('Plate');
   await expect(
     page.getByRole('button', { name: 'Undo done for #0039' }),
   ).toBeVisible();
@@ -370,32 +366,52 @@ test('queue matches the reference: oldest-first cards, totals, menu details, loc
   await page.screenshot({ path: testInfo.outputPath('build-queue.png') });
 });
 
-test('flavors and toppings are separate chips, and servings without toppings say so', async ({
+test('shows today’s taco total first and its protein breakdown on tap', async ({
+  page,
+  context,
+}) => {
+  await backend(context, fixtures());
+  await page.goto('/queue/');
+  const today = page.getByRole('button', { name: 'Tacos sent today' });
+  await expect(today).toHaveText('42');
+  await expect(today).toHaveAttribute('aria-expanded', 'false');
+  const breakdown = page.getByRole('region', { name: 'Today by protein' });
+  await expect(breakdown).toHaveCount(0);
+  await today.click();
+  await expect(today).toHaveAttribute('aria-expanded', 'true');
+  await expect(breakdown).toContainText('30 Asada');
+  await expect(breakdown).toContainText('12 Chicken');
+  await today.click();
+  await expect(breakdown).toHaveCount(0);
+  expect((await today.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+});
+
+test('each plate shows its sides and taco counts as separate chips, and plates without sides say so', async ({
   page,
   context,
 }) => {
   await backend(context, fixtures());
   await page.goto('/queue/');
   const maria = page.getByRole('article', { name: /^Order #0043 / });
-  const servings = maria.getByRole('listitem').filter({
-    has: page.getByRole('list', { name: 'Flavors' }),
+  const plates = maria.getByRole('listitem').filter({
+    has: page.getByRole('list', { name: 'Tacos' }),
   });
-  await expect(servings).toHaveCount(3);
-  const first = servings.nth(0);
-  await expect(first).toContainText('3 scoops · Sugar Cone');
-  const flavors = first.getByRole('list', { name: 'Flavors' });
-  await expect(flavors.getByRole('listitem')).toHaveText([
-    '1 Strawberry',
-    '2 Chocolate Chip',
+  await expect(plates).toHaveCount(3);
+  const first = plates.nth(0);
+  await expect(first).toContainText('Plate 1 of 3 · 3 tacos');
+  const tacos = first.getByRole('list', { name: 'Tacos' });
+  await expect(tacos.getByRole('listitem')).toHaveText([
+    '2 Asada',
+    '1 Chorizo',
   ]);
-  const toppings = first.getByRole('list', { name: 'Toppings' });
-  await expect(toppings.getByRole('listitem')).toHaveText([
-    'Whipped cream',
-    'Chocolate Sauce',
+  const sides = first.getByRole('list', { name: 'Sides' });
+  await expect(sides.getByRole('listitem')).toHaveText([
+    'Grilled onions',
+    'Grilled peppers',
   ]);
   // Never joined into one comma-separated line.
-  await expect(first).not.toContainText('Whipped cream, Chocolate Sauce');
-  await expect(first).not.toContainText('Strawberry, ');
+  await expect(first).not.toContainText('Grilled onions, Grilled peppers');
+  await expect(first).not.toContainText('Asada, ');
   // The two chip families use different shapes and never wrap inside a chip.
   const shape = async (chip: Locator) =>
     chip.evaluate((element) => {
@@ -410,23 +426,23 @@ test('flavors and toppings are separate chips, and servings without toppings say
         hasIcon: !!element.querySelector('svg[aria-hidden="true"]'),
       };
     });
-  const flavorChip = await shape(flavors.getByRole('listitem').first());
-  const toppingChip = await shape(toppings.getByRole('listitem').first());
-  expect(flavorChip.radius).not.toBe(toppingChip.radius);
-  expect(toppingChip.radius).toBe('6px');
-  expect(toppingChip.borderStyle).toBe('solid');
-  expect(toppingChip.border).not.toBe('0px');
-  expect(toppingChip.hasIcon).toBe(true);
-  expect(flavorChip.hasIcon).toBe(false);
-  expect(flavorChip.nowrap && toppingChip.nowrap).toBe(true);
+  const tacoChip = await shape(tacos.getByRole('listitem').first());
+  const sideChip = await shape(sides.getByRole('listitem').first());
+  expect(tacoChip.radius).not.toBe(sideChip.radius);
+  expect(sideChip.radius).toBe('6px');
+  expect(sideChip.borderStyle).toBe('solid');
+  expect(sideChip.border).not.toBe('0px');
+  expect(sideChip.hasIcon).toBe(true);
+  expect(tacoChip.hasIcon).toBe(false);
+  expect(tacoChip.nowrap && sideChip.nowrap).toBe(true);
 
-  // Serving 2 has no toppings: one dashed, muted chip and no Toppings list.
-  const plain = servings.nth(1);
-  await expect(plain.getByRole('list', { name: 'Toppings' })).toHaveCount(0);
-  const none = plain.getByText('No toppings', { exact: true });
+  // Plate 2 has no sides: one dashed, muted chip and no Sides list.
+  const plain = plates.nth(1);
+  await expect(plain.getByRole('list', { name: 'Sides' })).toHaveCount(0);
+  const none = plain.getByText('No sides', { exact: true });
   await expect(none).toHaveCount(1);
   expect(await shape(none)).toMatchObject({ borderStyle: 'dashed' });
-  await expect(maria.getByText('No toppings', { exact: true })).toHaveCount(1);
+  await expect(maria.getByText('No sides', { exact: true })).toHaveCount(1);
 });
 
 type Placed = {
@@ -479,7 +495,7 @@ function expectPacked(cards: Placed[], columns: number) {
 const draw = (
   reference: number,
   minutesAgo: number,
-  servingCount: number,
+  plateCount: number,
 ): QueueOrder => {
   const submitted = before(minutesAgo);
   return parseOrder({
@@ -489,12 +505,10 @@ const draw = (
       createdAt: submitted,
       reference: String(reference).padStart(4, '0'),
       customerName: `Guest ${reference}`,
-      servings: Array.from({ length: servingCount }, (_, index) =>
-        serving(
-          index % 2 ? 'Vanilla' : 'Chocolate',
-          1 + (index % 3),
-          'Cup',
-          index % 2 ? ['Gummy Bears', 'Caramel Sauce'] : [],
+      plates: Array.from({ length: plateCount }, (_, index) =>
+        plate(
+          [[index % 2 ? 'Chicken' : 'Asada', 1 + (index % 3)]],
+          index % 2 ? ['Grilled onions', 'Grilled peppers'] : [],
         ),
       ),
     }),
@@ -521,7 +535,7 @@ test('cards pack into the shortest column in age order at 3, 2, 1 and 4 columns'
   await expect(page.getByRole('article')).toHaveCount(7);
   let cards = await placed(page);
   expectPacked(cards, 3);
-  // The fourth card goes under a short card, not under the 4-serving one.
+  // The fourth card goes under a short card, not under the 4-plate one.
   expect(cards[3].x).not.toBe(cards[0].x);
   expect(await columnsUsed(page)).toBe(3);
 
@@ -563,7 +577,7 @@ test('arrivals and completions re-pack, but the age refresh never moves cards', 
     page
       .getByRole('article', { name: /^Order #0002 / })
       .getByLabel('Wait 14 min'),
-  ).toHaveClass(/rust/);
+  ).toHaveClass(/late/);
   expect(await placed(page)).toEqual(initial);
 
   // A new order lands in the shortest column.
@@ -625,11 +639,11 @@ test('pushed snapshots find new orders, ages cross thresholds and empty state ke
   api.upsert(ticket);
   const card = page.getByRole('article');
   await expect(card).toHaveCount(1);
-  await expect(card.getByLabel('Wait Just now')).toHaveClass(/moss/);
+  await expect(card.getByLabel('Wait Just now')).toHaveClass(/fresh/);
   await page.clock.fastForward(5 * 60000);
-  await expect(card.getByLabel('Wait 5 min')).toHaveClass(/olive/);
+  await expect(card.getByLabel('Wait 5 min')).toHaveClass(/waiting/);
   await page.clock.fastForward(5 * 60000);
-  await expect(card.getByLabel('Wait 10 min')).toHaveClass(/rust/);
+  await expect(card.getByLabel('Wait 10 min')).toHaveClass(/late/);
   await page
     .getByRole('button', { name: 'Mark #0043 done', exact: true })
     .click();
@@ -787,11 +801,8 @@ test('builder and queue share orders: every reprint leaves one card and never re
   const api = await backend(context);
   await page.goto('/');
   await page.getByLabel('Customer name (optional)').fill('Maria');
-  await page
-    .getByRole('button', { name: 'Add a Vanilla scoop', exact: true })
-    .click();
-  await page.getByRole('button', { name: 'Cup', exact: true }).click();
-  await page.getByRole('button', { name: 'Print order', exact: true }).click();
+  await page.getByRole('button', { name: 'Asada', exact: true }).click();
+  await page.getByRole('button', { name: /^Print order/ }).click();
   await expect(page.getByLabel('Print notification')).toContainText(
     'Order #0001 sent',
   );
@@ -839,11 +850,8 @@ test('failed central order commits block printing and restore the saved draft on
   const api = await backend(context);
   api.failPublish(true);
   await page.goto('/');
-  await page
-    .getByRole('button', { name: 'Add a Vanilla scoop', exact: true })
-    .click();
-  await page.getByRole('button', { name: 'Cup', exact: true }).click();
-  await page.getByRole('button', { name: 'Print order', exact: true }).click();
+  await page.getByRole('button', { name: 'Asada', exact: true }).click();
+  await page.getByRole('button', { name: /^Print order/ }).click();
   await expect(page.getByLabel('Print recovery')).toContainText(
     'Could not save print intent. No job was sent by this browser.',
   );
@@ -852,7 +860,7 @@ test('failed central order commits block printing and restore the saved draft on
   api.failPublish(false);
   await page.reload();
   await expect(
-    page.getByRole('button', { name: 'Print order', exact: true }),
+    page.getByRole('button', { name: /^Print order/ }),
   ).toBeEnabled();
   expect(api.prints).toHaveLength(0);
 });
@@ -959,7 +967,7 @@ for (const width of [320, 360, 390])
     const menu = page.getByRole('button', { name: /^Access until / });
     await expect(menu).toBeVisible();
     const title = (await page
-      .getByRole('heading', { name: 'Now Scooping', level: 1 })
+      .getByRole('heading', { name: 'On the Grill', level: 1 })
       .boundingBox())!;
     const button = (await menu.boundingBox())!;
     expect(title.x + title.width).toBeLessThanOrEqual(button.x);

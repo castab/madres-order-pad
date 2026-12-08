@@ -54,7 +54,7 @@ it.each(['editable', 'accepted', 'outcome-unknown'] as const)(
           : {
               reference: ticket.reference,
               submittedTicketId: ticket.id,
-              servings: ticket.servings,
+              plates: ticket.plates,
             }),
       };
       await client.query('INSERT INTO tickets VALUES ($1,$2)', [

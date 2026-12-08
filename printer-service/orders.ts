@@ -7,6 +7,7 @@ import type {
   QueueSnapshot,
   QueueVersion,
 } from '../src/lib/orders/live';
+import type { Tally } from '../src/lib/orders/tally';
 import { parseCaptureFrom } from './config';
 
 export class OrderNotFound extends Error {}
@@ -19,6 +20,8 @@ export interface OrderRepository {
     at: string,
   ): Promise<{ order: QueueOrder; changed: boolean }>;
   list(status?: 'open' | 'done'): Promise<readonly QueueOrder[]>;
+  /** Tacos on every order submitted at or after `since`; reprints add nothing. */
+  tally(since: string): Promise<Tally>;
 }
 
 /** Single service process. Committed events precede live snapshots; no-ops never advance versions. */
@@ -139,6 +142,9 @@ export class Orders {
   }
   list(status?: 'open' | 'done'): Promise<readonly QueueOrder[]> {
     return this.serialize(() => this.repository.list(status));
+  }
+  tally(since: string): Promise<Tally> {
+    return this.serialize(() => this.repository.tally(since));
   }
   async setStatus(id: string, status: 'open' | 'done'): Promise<QueueOrder> {
     return (await this.changeStatus(id, status)).order;

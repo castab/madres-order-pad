@@ -136,7 +136,7 @@ describe('authentication input and trust boundaries', () => {
         ].join('\n');
       return 'request id is OrderPad-7 (1 file(s))';
     };
-    const font = resolve('static/fonts/poppins-400.ttf');
+    const font = resolve('tests/fixtures/receipt-font.ttf');
     const job = await printAccessSlip(
       new Cups('OrderPad', run),
       'K7QM4XTD9A',

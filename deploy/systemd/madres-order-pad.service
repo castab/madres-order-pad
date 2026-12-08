@@ -1,18 +1,18 @@
 [Unit]
-Description=Fiona's Order Pad print service
+Description=Madres Order Pad print service
 After=network-online.target cups.service tailscaled.service docker.service
 Wants=network-online.target cups.service
 
 [Service]
 Type=simple
-User=order-pad
-Group=order-pad
+User=madres-order-pad
+Group=madres-order-pad
 # server.mjs serves ./build, so it must start inside the release.
-WorkingDirectory=/opt/order-pad/current
-EnvironmentFile=/etc/order-pad/order-pad.env
-ExecStart=/opt/order-pad/current/node/bin/node build-printer/server.mjs
+WorkingDirectory=/opt/madres-order-pad/current
+EnvironmentFile=/etc/madres-order-pad/madres-order-pad.env
+ExecStart=/opt/madres-order-pad/current/node/bin/node build-printer/server.mjs
 # The admin socket lives here; tailscaled (root) connects to it.
-RuntimeDirectory=order-pad
+RuntimeDirectory=madres-order-pad
 RuntimeDirectoryMode=0700
 Restart=on-failure
 RestartSec=5

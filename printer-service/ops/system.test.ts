@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { systemHost } from './system';
 
 it('runs commands, writes standard output to a new file and reports failures', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'order-pad-system-'));
+  const dir = await mkdtemp(join(tmpdir(), 'madres-order-pad-system-'));
   try {
     expect(
       await systemHost.run('sh', ['-c', 'printf "$GREETING"'], {

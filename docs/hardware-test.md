@@ -1,5 +1,7 @@
 # Galaxy S10e / TSP143IIIU hardware acceptance
 
+> **Inherited from Fiona's Order Pad.** This record describes the ice cream order pad that Madres Order Pad was forked from, on the same printer and station. It is kept as hardware evidence; it says nothing about Madres tickets, which have not been printed yet.
+
 **Status: PARTIAL, OWNER-REPORTED.** The owner reports PassPRNT output and, on 2026-10-11, a successful CUPS test page/receipt on Mint 22.3 Cinnamon 64-bit with direct USB. Exact driver version, output/cut details, reprint, error and offline checks remain unrecorded. The implementation agent has no physical printer access.
 
 For the current Linux route, follow [Linux setup and acceptance](linux-printing.md). Its first application-generated receipt printed successfully from the S10e on 2026-10-11; the remaining receipt, REPRINT, error and recovery checks are listed there.

@@ -17,9 +17,9 @@ import {
 
 const row = (extra: Record<string, unknown> = {}) => ({
   id: 'a1',
-  category: 'flavor',
+  category: 'protein',
   position: 0,
-  data: { category: 'flavor', displayName: 'Mint Chip' },
+  data: { category: 'protein', displayName: 'Al Pastor' },
   ...extra,
 });
 
@@ -27,33 +27,37 @@ describe('menu choices', () => {
   it('parses self-describing entries and drops empty descriptions', () => {
     expect(
       parseChoiceData({
-        category: 'topping',
-        displayName: '  Hot Fudge ',
-        description: 'Warm.',
+        category: 'side',
+        displayName: '  Grilled jalapeños ',
+        description: 'Hot.',
       }),
     ).toEqual({
-      category: 'topping',
-      displayName: 'Hot Fudge',
-      description: 'Warm.',
+      category: 'side',
+      displayName: 'Grilled jalapeños',
+      description: 'Hot.',
     });
     const plain = parseChoiceData({
-      category: 'flavor',
-      displayName: 'Vanilla',
+      category: 'protein',
+      displayName: 'Asada',
       description: '  ',
     });
-    expect(plain).toEqual({ category: 'flavor', displayName: 'Vanilla' });
+    expect(plain).toEqual({ category: 'protein', displayName: 'Asada' });
     expect(Object.isFrozen(plain)).toBe(true);
   });
 
   it.each([
     [null, 'Invalid'],
-    [{ category: 'cone', displayName: 'Waffle' }, 'Choose'],
-    [{ category: 'flavor', displayName: '' }, '1–40'],
-    [{ category: 'flavor', displayName: 'x'.repeat(41) }, '1–40'],
-    [{ category: 'flavor', displayName: 'Mint\nChip' }, '1–40'],
-    [{ category: 'flavor', displayName: 3 }, 'text'],
+    [{ category: 'topping', displayName: 'Salsa' }, 'Choose'],
+    [{ category: 'protein', displayName: '' }, '1–40'],
+    [{ category: 'protein', displayName: 'x'.repeat(41) }, '1–40'],
+    [{ category: 'protein', displayName: 'Mint\nChip' }, '1–40'],
+    [{ category: 'protein', displayName: 3 }, 'text'],
     [
-      { category: 'flavor', displayName: 'Mint', description: 'x'.repeat(201) },
+      {
+        category: 'protein',
+        displayName: 'Pastor',
+        description: 'x'.repeat(201),
+      },
       '200',
     ],
   ])('rejects choice data %j', (value, message) => {
@@ -62,7 +66,7 @@ describe('menu choices', () => {
 
   it('requires the jsonb category to match its row', () => {
     expect(() =>
-      parseMenu({ revision: 0, choices: [row({ category: 'topping' })] }),
+      parseMenu({ revision: 0, choices: [row({ category: 'side' })] }),
     ).toThrow('does not match');
   });
 
@@ -73,25 +77,25 @@ describe('menu choices', () => {
         row({
           id: 'b',
           position: 1,
-          data: { category: 'flavor', displayName: 'B' },
+          data: { category: 'protein', displayName: 'B' },
         }),
         row({
           id: 'a',
           position: 0,
-          data: { category: 'flavor', displayName: 'A' },
+          data: { category: 'protein', displayName: 'A' },
         }),
         row({
           id: 'c',
-          category: 'container',
-          data: { category: 'container', displayName: 'Cup' },
+          category: 'side',
+          data: { category: 'side', displayName: 'Grilled onions' },
         }),
       ],
     });
     expect(menu.revision).toBe(4);
-    expect(menuNames(menu, 'flavor')).toEqual(['A', 'B']);
-    expect(menuNames(menu, 'topping')).toEqual([]);
+    expect(menuNames(menu, 'protein')).toEqual(['A', 'B']);
+    expect(menuNames(menu, 'side')).toEqual(['Grilled onions']);
     expect(parseMenu(JSON.parse(JSON.stringify(menuBody(menu))))).toEqual(menu);
-    expect(Object.isFrozen(menu.flavor)).toBe(true);
+    expect(Object.isFrozen(menu.protein)).toBe(true);
   });
 
   it.each([
@@ -105,7 +109,7 @@ describe('menu choices', () => {
           row(),
           row({
             id: 'a2',
-            data: { category: 'flavor', displayName: 'MINT CHIP' },
+            data: { category: 'protein', displayName: 'AL PASTOR' },
           }),
         ],
       },
@@ -122,18 +126,18 @@ describe('menu choices', () => {
       parseMenuChange({
         command: 'add',
         revision: 2,
-        category: 'topping',
-        displayName: ' Hot Fudge ',
+        category: 'side',
+        displayName: ' Grilled jalapeños ',
         description: '',
       }),
     ).toEqual({
       command: 'add',
       revision: 2,
-      category: 'topping',
-      displayName: 'Hot Fudge',
+      category: 'side',
+      displayName: 'Grilled jalapeños',
     });
     for (const bad of [
-      { command: 'add', revision: 0, category: 'cone', displayName: 'X' },
+      { command: 'add', revision: 0, category: 'topping', displayName: 'X' },
       { command: 'edit', revision: 0, id: 'a1', displayName: '' },
       { command: 'move', revision: 0, id: 'a1', direction: 'left' },
       { command: 'remove', revision: '0', id: 'a1' },
@@ -153,73 +157,63 @@ describe('menu choices', () => {
     it('adds to the end, edits in place and renumbers after removal', () => {
       const added = apply({
         command: 'add',
-        category: 'flavor',
-        displayName: 'Mint Chip',
-        description: 'Cool.',
+        category: 'protein',
+        displayName: 'Al Pastor',
+        description: 'Spit-roasted.',
       });
-      expect(menuNames(added, 'flavor')).toEqual([
-        ...defaultChoices.flavor,
-        'Mint Chip',
+      expect(menuNames(added, 'protein')).toEqual([
+        ...defaultChoices.protein,
+        'Al Pastor',
       ]);
-      expect(added.flavor.at(-1)).toMatchObject({ id: 'new-id', position: 4 });
+      expect(added.protein.at(-1)).toMatchObject({
+        id: 'new-id',
+        position: 4,
+      });
       const edited = apply(
-        { command: 'edit', id: 'flavor-1', displayName: 'French Vanilla' },
+        { command: 'edit', id: 'protein-1', displayName: 'Pollo' },
         added,
       );
-      expect(menuNames(edited, 'flavor')[1]).toBe('French Vanilla');
-      const removed = apply({ command: 'remove', id: 'flavor-0' }, edited);
-      expect(removed.flavor.map((c) => c.position)).toEqual([0, 1, 2, 3]);
-      expect(menuNames(removed, 'flavor')[0]).toBe('French Vanilla');
+      expect(menuNames(edited, 'protein')[1]).toBe('Pollo');
+      const removed = apply({ command: 'remove', id: 'protein-0' }, edited);
+      expect(removed.protein.map((c) => c.position)).toEqual([0, 1, 2, 3]);
+      expect(menuNames(removed, 'protein')[0]).toBe('Pollo');
     });
 
     it('moves a choice one place and refuses moving past either end', () => {
-      const moved = apply({
-        command: 'move',
-        id: 'topping-1',
-        direction: 'up',
-      });
-      expect(menuNames(moved, 'topping').slice(0, 2)).toEqual([
-        'Gummy Bears',
-        'Whipped cream',
+      const moved = apply({ command: 'move', id: 'side-1', direction: 'up' });
+      expect(menuNames(moved, 'side')).toEqual([
+        'Grilled peppers',
+        'Grilled onions',
       ]);
       expect(() =>
-        apply({ command: 'move', id: 'topping-0', direction: 'up' }),
+        apply({ command: 'move', id: 'side-0', direction: 'up' }),
       ).toThrow('already first');
       expect(() =>
-        apply({ command: 'move', id: 'container-2', direction: 'down' }),
+        apply({ command: 'move', id: 'protein-3', direction: 'down' }),
       ).toThrow('already last');
     });
 
-    it('refuses duplicates, missing choices and removing the last flavor or container', () => {
+    it('refuses duplicates, missing choices and removing the last protein', () => {
       expect(() =>
-        apply({ command: 'add', category: 'flavor', displayName: 'vanilla' }),
+        apply({ command: 'add', category: 'protein', displayName: 'asada' }),
       ).toThrow(MenuRefused);
       expect(() =>
-        apply({ command: 'edit', id: 'flavor-0', displayName: 'Vanilla' }),
-      ).toThrow('already a flavor');
+        apply({ command: 'edit', id: 'protein-1', displayName: 'Asada' }),
+      ).toThrow('already a protein');
       expect(
         menuNames(
-          apply({ command: 'edit', id: 'flavor-1', displayName: 'VANILLA' }),
-          'flavor',
-        )[1],
-      ).toBe('VANILLA');
+          apply({ command: 'edit', id: 'protein-0', displayName: 'ASADA' }),
+          'protein',
+        )[0],
+      ).toBe('ASADA');
       expect(() => apply({ command: 'remove', id: 'gone' })).toThrow(
         'no longer on the menu',
       );
-      const lean = menuOf({
-        flavor: ['Vanilla'],
-        container: ['Cup'],
-        topping: ['Fudge'],
-      });
-      expect(() => apply({ command: 'remove', id: 'flavor-0' }, lean)).toThrow(
-        'at least one flavor',
+      const lean = menuOf({ protein: ['Asada'], side: ['Grilled onions'] });
+      expect(() => apply({ command: 'remove', id: 'protein-0' }, lean)).toThrow(
+        'at least one protein',
       );
-      expect(() =>
-        apply({ command: 'remove', id: 'container-0' }, lean),
-      ).toThrow('at least one container');
-      expect(
-        apply({ command: 'remove', id: 'topping-0' }, lean).topping,
-      ).toEqual([]);
+      expect(apply({ command: 'remove', id: 'side-0' }, lean).side).toEqual([]);
     });
   });
 });

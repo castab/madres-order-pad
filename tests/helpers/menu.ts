@@ -9,22 +9,12 @@ import {
   type MenuChange,
 } from '../../src/lib/tickets/menu';
 
-/** The menu the migration seeds, which used to be hard-coded. */
+/** The menu the migration seeds. */
 export const defaultChoices: Readonly<
   Record<ChoiceCategory, readonly string[]>
 > = {
-  flavor: ['Chocolate', 'Vanilla', 'Strawberry', 'Chocolate Chip'],
-  container: ['Cup', 'Cake Cone', 'Sugar Cone'],
-  topping: [
-    'Whipped cream',
-    'Gummy Bears',
-    'Caramel Sauce',
-    'Chocolate Sauce',
-    'Sliced Almonds',
-    'Maraschino Cherries',
-    'Rainbow Sprinkles',
-    'Chocolate Sprinkles',
-  ],
+  protein: ['Asada', 'Chicken', 'Chorizo', 'Adobada'],
+  side: ['Grilled onions', 'Grilled peppers'],
 };
 
 export function menuOf(

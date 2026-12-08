@@ -1,6 +1,8 @@
-# Fiona's Order Pad
+# Madres Order Pad
 
-Touch-friendly order entry for an ice cream stand. Staff build each customer's order on a phone or tablet, a USB receipt printer attached to a Linux server prints a preparation ticket, and a second screen, **Now Scooping**, shows the build station which orders are still open. There are no prices or payments. Each staff device signs in with its own one-time access code, minted at the station, and stays signed in for 8 hours; there are no personal accounts.
+Touch-friendly taco order entry for Madres Taco Shop. Staff build each customer's order as plates of tacos on a phone or tablet, a USB receipt printer attached to a Linux server prints a preparation ticket, and a second screen, **On the Grill**, shows the grill which orders are still open. A taco tally stays on screen: tacos in the current order and tacos sent from the station today. There are no prices or payments. Each staff device signs in with its own one-time access code, minted at the station, and stays signed in for 8 hours; there are no personal accounts.
+
+Madres Order Pad began as a fork of Fiona's Order Pad (an ice cream order pad) and keeps its printing, persistence and sign-in design. It is built to run side by side with Fiona's on the same Linux machine and receipt printer (see [Running alongside Fiona's Order Pad](docs/linux-printing.md#running-alongside-fionas-order-pad)).
 
 The app is a prerendered SvelteKit 3 / Svelte 5 PWA written in TypeScript. A small Node service on the Linux host serves it, prints through CUPS and uses PostgreSQL 18 as the source of truth for the whole station. The app service and database must run on the same machine. If the database is unavailable, order entry and printing are down.
 
@@ -12,22 +14,22 @@ The app is a prerendered SvelteKit 3 / Svelte 5 PWA written in TypeScript. A sma
 flowchart TB
   subgraph Devices["Authenticated browsers"]
     B["Order builder /<br/>view state only, nothing stored in the browser<br/>except opaque authentication/browser cookies"]
-    Q["Now Scooping /queue/<br/>live build queue"]
+    Q["On the Grill /queue/<br/>live build queue"]
   end
   subgraph Host["One Linux machine"]
     TS["Cloudflare Tunnel<br/>public HTTPS hostname"]
-    subgraph Svc["printer-service (Node) on 127.0.0.1:4174"]
+    subgraph Svc["printer-service (Node) on 127.0.0.1:4176"]
       H["http.ts<br/>Session / Host / Origin / JSON guards, database gate,<br/>routing, static files from build/"]
       SR["Station repository + menu<br/>workspaces, drafts, numbers,<br/>tickets, attempts, menu choices"]
       PR["Printing + output (Cups or PdfOutput)<br/>one print at a time,<br/>PDF rendered with PDFKit"]
       OR["Orders + OrderStream<br/>order events, SSE snapshots"]
     end
-    DB[("PostgreSQL 18, loopback only<br/>station, workspaces, tickets, print_attempts,<br/>print_dispatches, order_events, fionas_choices,<br/>access-code tables")]
+    DB[("PostgreSQL 18, loopback only<br/>station, workspaces, tickets, print_attempts,<br/>print_dispatches, order_events, madres_choices,<br/>access-code tables")]
     C["CUPS queue"]
     P["Star TSP143IIIU"]
   end
-  B -- "page + GET/POST /api/station, GET /api/database,<br/>GET /api/menu, GET /api/printer, GET /api/features,<br/>POST /api/print" --> TS
-  Q -- "page + GET /api/features, GET /api/orders/events (SSE),<br/>POST /api/orders/:id/done and /reopen" --> TS
+  B -- "page + GET/POST /api/station, GET /api/database,<br/>GET /api/menu, GET /api/tally, GET /api/printer,<br/>GET /api/features, POST /api/print" --> TS
+  Q -- "page + GET /api/features, GET /api/tally, GET /api/orders/events (SSE),<br/>POST /api/orders/:id/done and /reopen" --> TS
   TS --> H
   H --> SR
   H --> PR
@@ -77,8 +79,10 @@ The UI uses the same-origin service for CUPS printing or PDF development output.
 
 | Term               | Meaning                                                                                                                                                     |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Serving**        | One cup or cone with its scoops, flavors and toppings.                                                                                                      |
-| **Order** / ticket | One customer's 1–30 servings. The immutable `OrderTicket` is the order; its ID is the order's identity everywhere.                                          |
+| **Taco line**      | One protein and how many tacos of it (1–50), such as `3 × Asada`.                                                                                           |
+| **Plate**          | Taco lines that go together, plus the plate's optional sides (grilled onions and/or grilled peppers). Sides belong to the plate, not to each taco.          |
+| **Order** / ticket | One customer's 1–20 plates. The immutable `OrderTicket` is the order; its ID is the order's identity everywhere.                                            |
+| **Tally**          | Tacos in the order being built, and tacos sent from the station since 04:00 today (`GET /api/tally`).                                                       |
 | **Workspace**      | The Postgres row for one browser profile, resolved from its opaque browser cookie behind a valid session. Only order numbers are shared between workspaces. |
 | **Attempt**        | One try at printing a ticket, first print or REPRINT. It ends as `accepted`, `failed` or `outcome-unknown`.                                                 |
 | **Dispatch**       | The service's own exclusive claim on an attempt, committed before `lp`. A claim without a result is never replayed.                                         |
@@ -87,7 +91,7 @@ The UI uses the same-origin service for CUPS printing or PDF development output.
 | **Capture cutoff** | `ORDER_PAD_CAPTURE_FROM`. Tickets created before it are excluded from the queue, and the service refuses to start new orders before it.                     |
 | **Accepted**       | CUPS queued the job. It does not prove paper came out.                                                                                                      |
 
-**Station status.** The verified station (2026-10-11) is Linux Mint 22.3 with Node 24, the CUPS queue `Star_TSP143` using the Star TSP100 Cutter driver, and a Galaxy S10e as the ordering device over Tailscale HTTPS. The owner reported a successful CUPS test page and successful Order Pad prints from that phone, including a built order. The detailed physical acceptance checklist (layout, REPRINT, interruptions and recovery) is not yet recorded as complete. See [docs/linux-printing.md](docs/linux-printing.md).
+**Station status.** Madres Order Pad targets the same station as Fiona's Order Pad: Linux Mint 22.3 with Node 24 and the CUPS queue `Star_TSP143` using the Star TSP100 Cutter driver. No Madres ticket has been printed on the physical printer yet; the acceptance checklist in [docs/linux-printing.md](docs/linux-printing.md) is open.
 
 ## Quick start (development)
 
@@ -118,13 +122,14 @@ npm run access -- mint 3            # 1 to 5 codes at a time, one slip each
 npm run access -- mint 3 --no-print # same, terminal only
 npm run access -- status            # unused codes and signed-in devices, never the codes themselves
 npm run access -- revoke            # void every unused code and sign every device out
+npm run access -- reset-numbers     # start order numbers at #0001 and today's tally at 0 (see Starting numbers over)
 ```
 
 `mint` shows the codes in the terminal, for example `K7QM4-XTD9A`, and prints one slip per code on the receipt printer (CUPS mode) or saves each slip into `ORDER_PAD_PDF_DIR` (PDF mode). The slip shows the code, the time it must be used by, and that it works once on one device for 8 hours. It is not an order: it takes no number, creates no attempt or queue event, and is never reprinted. If a slip fails, the terminal says so; the code is already valid, so copy it down. At most 5 codes are minted at a time and at most 10 may be unused at once; a mint that would exceed either limit mints nothing. `status` never shows a code, because only hashes are stored.
 
-**Tailnet admin page (optional).** Devices you choose can mint codes, see unused codes and signed-in devices, void a code and sign devices out from a browser at a separate Tailscale Serve address such as `https://station.example.ts.net/`. The service answers it on a private Unix socket (`ORDER_PAD_ADMIN_SOCKET`), not on its TCP port, so the Cloudflare Tunnel and the staff site cannot reach it. Your tailnet policy decides which devices those are. It grants the app capability named in `ORDER_PAD_ADMIN_CAPABILITY` to devices tagged, for example, `tag:order-pad-admin`. Tailscale Serve forwards that capability, and the service refuses every device without it. Adding or removing the tag grants or revokes the ability without removing the device from the tailnet. The wrong `Host`, a foreign `Origin` and a non-JSON POST are refused as well. The page asks **How many access codes would you like to mint?** with a numbers-only field limited to 1–5, then shows each new code with **Copy code**, its use-by time and its own slip result until you hide them. **Unused codes** lists when each was minted and how long it has left, with **Void**. **Signed-in devices** lists each device’s browser and platform, when it signed in and when its session ends, with **Sign out**. **Sign out everyone** voids every unused code and signs every device out. Voiding and signing out ask for confirmation; minting doesn’t, because choosing the count is the deliberate step. Every change runs once and is never retried. If a reply is lost, the page says codes may already be valid. A **Menu** tab on the same address edits the flavors, containers and toppings (see [Menu and rules](#menu-and-rules)). The page refreshes every 10 seconds while open, and loads the app’s logo and Poppins font from the static build, so start the service after `npm run build`. The service journal records the tailnet address of the device that made each change, never a code. Setup is in [docs/linux-printing.md](docs/linux-printing.md#tailnet-admin-page).
+**Tailnet admin page (optional).** Devices you choose can mint codes, see unused codes and signed-in devices, void a code and sign devices out from a browser at a separate Tailscale Serve address such as `https://station.example.ts.net/`. The service answers it on a private Unix socket (`ORDER_PAD_ADMIN_SOCKET`), not on its TCP port, so the Cloudflare Tunnel and the staff site cannot reach it. Your tailnet policy decides which devices those are. It grants the app capability named in `ORDER_PAD_ADMIN_CAPABILITY` to devices tagged, for example, `tag:madres-order-pad-admin`. Tailscale Serve forwards that capability, and the service refuses every device without it. Adding or removing the tag grants or revokes the ability without removing the device from the tailnet. The wrong `Host`, a foreign `Origin` and a non-JSON POST are refused as well. The page asks **How many access codes would you like to mint?** with a numbers-only field limited to 1–5, then shows each new code with **Copy code**, its use-by time and its own slip result until you hide them. **Unused codes** lists when each was minted and how long it has left, with **Void**. **Signed-in devices** lists each device’s browser and platform, when it signed in and when its session ends, with **Sign out**. **Sign out everyone** voids every unused code and signs every device out. Voiding and signing out ask for confirmation; minting doesn’t, because choosing the count is the deliberate step. Every change runs once and is never retried. If a reply is lost, the page says codes may already be valid. A **Menu** tab on the same address edits the proteins and sides (see [Menu and rules](#menu-and-rules)). The page refreshes every 10 seconds while open, and loads the app’s logo and Jost font from the static build, so start the service after `npm run build`. The service journal records the tailnet address of the device that made each change, never a code. Setup is in [docs/linux-printing.md](docs/linux-printing.md#tailnet-admin-page).
 
-Codes have 10 characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, so there is no 0/O or 1/I/L to confuse (about 49 bits). Staff may type them in either case, with or without the hyphen or spaces. The database keeps only a salted Argon2id hash of each code (19 MiB, two iterations, parallelism one); a sign-in checks the typed code against every unused code. A database constraint lets each code open at most one session. The builder and Now Scooping headers show **Access until 9:42 PM**; its menu has **Sign out this device**, which spends that device’s code.
+Codes have 10 characters from `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, so there is no 0/O or 1/I/L to confuse (about 49 bits). Staff may type them in either case, with or without the hyphen or spaces. The database keeps only a salted Argon2id hash of each code (19 MiB, two iterations, parallelism one); a sign-in checks the typed code against every unused code. A database constraint lets each code open at most one session. The builder and On the Grill headers show **Access until 9:42 PM**; its menu has **Sign out this device**, which spends that device’s code.
 
 Each device keeps its own workspace (draft, last order and any pending print to recover) across codes: the workspace follows the browser cookie, not the code.
 
@@ -134,26 +139,26 @@ Sign-in attempts have persistent per-IP and station-wide limits, with `429`/`Ret
 
 ## Commands
 
-| Command                                          | What it does                                                                                                                                                                                                        |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run dev`                                    | Vite dev server for the UI (port 5173, all interfaces).                                                                                                                                                             |
-| `npm run db:generate`                            | Generates the server-only Prisma client into `printer-service/generated/` (Git-ignored). `check` and `build:printer` run it first.                                                                                  |
-| `npm run db:migrate -- --name NAME`              | Creates/applies a development migration; requires a development database and shadow database privileges. All `db:*` commands read `.env`.                                                                           |
-| `npm run db:deploy`                              | Applies committed migrations to the configured database; run explicitly before deployment.                                                                                                                          |
-| `npm run db:studio`                              | Starts Prisma Studio on `http://localhost:5555` for inspecting the database; see [Inspect the database](#inspect-the-database).                                                                                     |
-| `npm run test:postgres`                          | Applies migrations and runs integration tests against a separate `TEST_DATABASE_URL` ending in `_test`. Reads `.env`; never uses station data.                                                                      |
-| `npm run test:postgres:volume`                   | Starts a disposable Docker `postgres:18` container and volume, recreates the container and verifies the data survived. Needs Docker only.                                                                           |
-| `npm run check`                                  | Generates Prisma, then `svelte-kit sync`, `svelte-check` for the app, `tsc -p tsconfig.printer.json` for `printer-service/`, and `tsc` for the service worker.                                                      |
-| `npm run lint`                                   | Prettier check of the whole repository. `npm run format` rewrites files.                                                                                                                                            |
-| `npm test`                                       | Vitest unit and HTTP tests (`*.postgres.test.ts` files are excluded and run by `test:postgres`). `npm run test:watch` re-runs on change.                                                                            |
-| `npm run build`                                  | Static app and service worker into `build/`.                                                                                                                                                                        |
-| `npm run build:printer`                          | Generates Prisma and bundles the Linux service into `build-printer/server.mjs`.                                                                                                                                     |
-| `npm run access -- <mint [1-5]\|status\|revoke>` | Mints 1–5 one-time access codes (one slip each; `--no-print` skips them), lists unused codes and signed-in devices, or voids every code and signs every device out. Uses `.env` and the bundled CLI.                |
-| `npm run package:release -- vX.Y.Z`              | After both builds, packages `dist/order-pad-vX.Y.Z-linux-x64.tar.gz` and `SHA256SUMS` for stations. The tag names the release (`package.json`’s version is not used); Linux x64 only. The release workflow runs it. |
-| `npm run start:printer`                          | Runs the bundled service with `.env` loaded when present. CUPS output is Linux only; PDF output is cross-platform. Run it from the repository root (see [Configuration](#configuration)).                           |
-| `npm run preview`                                | Serves `build/` with Vite on port 4173. Like `dev`, it has no `/api` routes.                                                                                                                                        |
-| `npx playwright install chromium`                | One-time browser download for the end-to-end tests.                                                                                                                                                                 |
-| `npm run test:e2e`                               | Playwright against `vite preview` on port 4175. **Run `npm run build` first**: both the preview server and the live-queue tests serve `build/`.                                                                     |
+| Command                                                         | What it does                                                                                                                                                                                                                                                                 |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                                                   | Vite dev server for the UI (port 5173, all interfaces).                                                                                                                                                                                                                      |
+| `npm run db:generate`                                           | Generates the server-only Prisma client into `printer-service/generated/` (Git-ignored). `check` and `build:printer` run it first.                                                                                                                                           |
+| `npm run db:migrate -- --name NAME`                             | Creates/applies a development migration; requires a development database and shadow database privileges. All `db:*` commands read `.env`.                                                                                                                                    |
+| `npm run db:deploy`                                             | Applies committed migrations to the configured database; run explicitly before deployment.                                                                                                                                                                                   |
+| `npm run db:studio`                                             | Starts Prisma Studio on `http://localhost:5555` for inspecting the database; see [Inspect the database](#inspect-the-database).                                                                                                                                              |
+| `npm run test:postgres`                                         | Applies migrations and runs integration tests against a separate `TEST_DATABASE_URL` ending in `_test`. Reads `.env`; never uses station data.                                                                                                                               |
+| `npm run test:postgres:volume`                                  | Starts a disposable Docker `postgres:18` container and volume, recreates the container and verifies the data survived. Needs Docker only.                                                                                                                                    |
+| `npm run check`                                                 | Generates Prisma, then `svelte-kit sync`, `svelte-check` for the app, `tsc -p tsconfig.printer.json` for `printer-service/`, and `tsc` for the service worker.                                                                                                               |
+| `npm run lint`                                                  | Prettier check of the whole repository. `npm run format` rewrites files.                                                                                                                                                                                                     |
+| `npm test`                                                      | Vitest unit and HTTP tests (`*.postgres.test.ts` files are excluded and run by `test:postgres`). `npm run test:watch` re-runs on change.                                                                                                                                     |
+| `npm run build`                                                 | Static app and service worker into `build/`.                                                                                                                                                                                                                                 |
+| `npm run build:printer`                                         | Generates Prisma and bundles the Linux service into `build-printer/server.mjs`.                                                                                                                                                                                              |
+| `npm run access -- <mint [1-5]\|status\|revoke\|reset-numbers>` | Mints 1–5 one-time access codes (one slip each; `--no-print` skips them), lists unused codes and signed-in devices, voids every code and signs every device out, or starts order numbers at #0001 and the tally at 0 once no order is open. Uses `.env` and the bundled CLI. |
+| `npm run package:release -- vX.Y.Z`                             | After both builds, packages `dist/madres-order-pad-vX.Y.Z-linux-x64.tar.gz` and `SHA256SUMS` for stations. The tag names the release (`package.json`’s version is not used); Linux x64 only. The release workflow runs it.                                                   |
+| `npm run start:printer`                                         | Runs the bundled service with `.env` loaded when present. CUPS output is Linux only; PDF output is cross-platform. Run it from the repository root (see [Configuration](#configuration)).                                                                                    |
+| `npm run preview`                                               | Serves `build/` with Vite on port 4173. Like `dev`, it has no `/api` routes.                                                                                                                                                                                                 |
+| `npx playwright install chromium`                               | One-time browser download for the end-to-end tests.                                                                                                                                                                                                                          |
+| `npm run test:e2e`                                              | Playwright against `vite preview` on port 4175. **Run `npm run build` first**: both the preview server and the live-queue tests serve `build/`.                                                                                                                              |
 
 To run everything CI runs, in CI's order:
 
@@ -180,12 +185,12 @@ src/
   lib/tickets/        Menu, draft editing, ticket validation, receipt layout (pure: no DOM, I/O or transport)
   lib/printing/       Print port, PrintSession (intent saved before every send), printer adapters
   lib/storage/        Database API client: station snapshots, revisions and durable writes
-  lib/orders/         Queue order model, API client, SSE feed, column packing
+  lib/orders/         Queue order model, API client, SSE feed, column packing, station taco tally (tally.ts, tally-client.ts)
   lib/app-update.ts   Applies service-worker updates only when it is safe to reload
-  lib/builder.css     Global component styles and local Poppins @font-face rules
+  lib/builder.css     Global component styles and local Jost @font-face rules
   routes/+layout.*    Session gate, prerendering, design-token injection, update checks
   routes/+page.svelte         Order builder (/)
-  routes/queue/+page.svelte   Now Scooping (/queue/)
+  routes/queue/+page.svelte   On the Grill (/queue/)
   routes/login/       Access-code sign-in
   service-worker/     Versioned static asset cache; HTML and APIs always use the network (own tsconfig; excluded from the root project)
 printer-service/      Linux Node service: HTTP API, static hosting, CUPS, PDF, Postgres dispatch journal, Prisma station/order stores, access codes, SSE; access-cli.ts bundles the local access-code command, admin-http.ts serves the optional tailnet admin pages and menu-database.ts stores the menu.
@@ -194,12 +199,12 @@ prisma/               Schema and committed PostgreSQL migrations (prisma.config.
 compose.yaml          Local PostgreSQL 18 with a persistent named volume, bound to loopback
 deploy/               Station installer, systemd units, updater settings example, manual-migrations list and the Cloudflare Tunnel example
 printer-service/ops/  Station updater (bundled as build-printer/ops.mjs): release selection, verification, idle check, backup, migrate, switch and rollback
-tests/                Playwright specs: auth.spec.ts (access-code sign-in, session loss during a print, offline protection and layout), app.spec.ts (builder, mocked API), queue.spec.ts (queue, mocked API and EventSource), queue-live.spec.ts and stations-live.spec.ts (real HTTP service with in-memory repositories and stubbed CUPS), admin.spec.ts (tailnet admin pages: mint count, codes, voiding and signing out, and the menu editor, with stubbed access operations and an in-memory menu); helpers/ holds the in-memory test doubles
+tests/                fixtures/receipt-font.ttf (an OFL font for PDF tests) and Playwright specs: auth.spec.ts (access-code sign-in, session loss during a print, offline protection and layout), app.spec.ts (builder, mocked API), queue.spec.ts (queue, mocked API and EventSource), queue-live.spec.ts and stations-live.spec.ts (real HTTP service with in-memory repositories and stubbed CUPS), admin.spec.ts (tailnet admin pages: mint count, codes, voiding and signing out, and the menu editor, with stubbed access operations and an in-memory menu); helpers/ holds the in-memory test doubles
 scripts/              test-postgres.mjs and test-postgres-volume.mjs (the Postgres test runners), package-release.mjs and smoke-release.mjs (station release packaging and its smoke test)
 .env.example          Template for the Git-ignored .env (service, Docker Compose and test variables)
 .github/workflows/    CI (checks.yml) and station releases (release.yml)
-static/               Poppins fonts, logo, icons, web app manifest
-design/               Design handoff (brief, reference screens, tokens). tokens/tokens.css ships in the app.
+static/               Jost fonts, Madres logos, icons, web app manifest
+design/               Design brief and tokens. tokens/tokens.css (the Madres palette) ships in the app.
 docs/                 Station setup, hardware notes, verification log
 ```
 
@@ -207,33 +212,32 @@ docs/                 Station setup, hardware notes, verification log
 
 ### Menu and rules
 
-A **serving** is one cup or cone.
+An **order** is one or more **plates**. A plate holds **taco lines** and its own optional sides.
 
-- **Flavors:** any on the menu. Flavors can be mixed in one serving.
-- **Scoops:** 1–5 per serving, counted across all its flavors. Every count starts at zero.
-- **Container:** exactly one from the menu. Nothing is preselected.
-- **Toppings (optional):** any combination from the menu.
+- **Protein:** each taco line has exactly one protein from the menu (seeded with Asada, Chicken, Chorizo and Adobada) and a quantity of 1–50. A protein appears at most once per plate: adding more of a protein the plate already has adds to that line.
+- **Sides (optional):** any combination of the menu's sides (seeded with Grilled onions and Grilled peppers), chosen per plate. Sides belong to the whole plate, not to individual tacos.
+- **No toppings.** Customers top their own tacos.
 
-An **order** has 1–30 servings, as long as the ticket fits the receipt limits (240 text lines and 2000 mm, with room reserved for a REPRINT banner). An order that is too long blocks printing with a message. The customer name is optional, up to 80 printable characters, with control characters removed. A blank name becomes a two-word label such as **Sunny Caramel**, picked from 1,024 adjective and noun pairs (32 of each) by hashing the order’s random ticket ID, so consecutive orders get unrelated labels. The label is resolved once and stored on the ticket, so reprints and the queue keep it; tickets created earlier keep the label they were stored with. The printability check for a blank-name order uses the widest possible label, so whichever label the ticket gets will fit.
+An order has 1–20 plates, every plate has at least one taco, and the order holds at most 30 taco lines and 100 tacos, as long as the ticket fits the receipt limits (240 text lines and 2000 mm, with room reserved for a REPRINT banner). An order that is too long blocks printing with a message. The customer name is optional, up to 80 printable characters, with control characters removed. **A blank name becomes the order number**, for example **Order #0043**. The service fills it in from the number it has just assigned, in the same transaction, and stores it on the ticket, so reprints and the queue keep it. Before printing, the builder says “Left blank, the ticket uses the order number.”
 
-**The menu lives in PostgreSQL** (`fionas_choices`) and is edited on the **Menu** tab of the [tailnet admin page](#access-codes-and-sign-in), with no code change or redeploy. The builder only presents what the station returns. Each category (flavors, containers, toppings) lists choices in the order shown on the builder, which is also the printed order. On the Menu tab you can add a choice (a name of 1–40 printable characters and an optional description of up to 200 that only the admin page shows), edit it, move it up or down, or remove it after confirming. The last flavor and the last container can’t be removed. Names must be unique within a category, ignoring case, and each category holds at most 50 choices. Each change names the menu revision it was made from, so a change made on a page that is out of date is refused rather than overwriting another device’s edit.
+**The menu lives in PostgreSQL** (`madres_choices`) and is edited on the **Menu** tab of the [tailnet admin page](#access-codes-and-sign-in), with no code change or redeploy. The builder only presents what the station returns. Each category (proteins, sides) lists choices in the order shown on the builder, which is also the printed order within a plate. On the Menu tab you can add a choice (a name of 1–40 printable characters and an optional description of up to 200 that only the admin page shows), edit it, move it up or down, or remove it after confirming. The last protein can’t be removed; the sides list may be empty. Names must be unique within a category, ignoring case, and each category holds at most 50 choices. Each change names the menu revision it was made from, so a change made on a page that is out of date is refused rather than overwriting another device’s edit. The seeded “Chicken” can be renamed (for example to “Pollo”) the same way.
 
-Order pads notice a menu change within about five seconds through their regular database check. Printed tickets, reprints and the queue keep the names they were printed with, because tickets are immutable. A choice removed while it is already in an unprinted order still prints: it stays in the serving marked “off menu” and can be deselected, but it can’t be picked again. The station refuses a draft that newly picks a choice no longer on the menu, which can only happen in the few seconds before a pad notices the change; the pad then asks to reload.
-
-The upgrade seeds the menu that used to be hard-coded: Chocolate, Vanilla, Strawberry and Chocolate Chip; Cup, Cake Cone and Sugar Cone; and Whipped cream, Gummy Bears, Caramel Sauce, Chocolate Sauce, Sliced Almonds, Maraschino Cherries, Rainbow Sprinkles and Chocolate Sprinkles. Longer names and more toppings lengthen receipts, and an order that no longer fits the receipt limits is blocked with a message. The design brief in [design/IMPLEMENTATION.md](design/IMPLEMENTATION.md) has the full ordering rules.
+Order pads notice a menu change within about five seconds through their regular database check. Printed tickets, reprints and the queue keep the names they were printed with, because tickets are immutable. A choice removed while it is already in an unprinted order still prints: it stays on its plate marked “off menu” and can be removed, but it can’t be picked again. The station refuses a draft that newly picks a choice no longer on the menu, which can only happen in the few seconds before a pad notices the change; the pad then asks to reload. The design brief in [design/IMPLEMENTATION.md](design/IMPLEMENTATION.md) has the full ordering rules.
 
 ### Building and printing
 
-1. Use the **+ / −** buttons to set scoops for one or more flavors. At five scoops every **+** is disabled until you remove one.
-2. Choose a container and any toppings.
-3. For a one-serving order, tap **Print order**. Printing includes the serving you are still editing.
-4. For more servings, tap **Add serving** after each one, then print after configuring the last. The button reads **Print order · N servings** when there is more than one.
+1. Optionally choose **Sides** for the plate. They apply to the whole plate and can be changed at any time before printing.
+2. Choose a **Protein**, set **How many** with **−** / **+** (starting at 1), and tap **Add tacos**. Repeat for other proteins on the same plate.
+3. For a one-plate order, tap **Print order**. Printing includes a taco line you have chosen but not yet added.
+4. For another plate, tap **+ New plate** (after the current plate has tacos). The plate strip then shows **Plate 1 · 2**, **Plate 2 · 3** and so on; tap a plate to add tacos to it or change its sides. A complete line you were still building is saved to its own plate before switching.
 
-You can tap a saved serving to edit it. While editing, **Add serving** becomes **Save serving** and **Cancel serving** becomes **Cancel edit**. If you print while editing, the edited serving replaces the original; it is never duplicated. A serving with no scoops or no container blocks printing until you finish or cancel it. Tapping a saved serving while a new one is half-built does nothing, so the unfinished serving is not lost.
+A one-plate order never mentions plates. In **Tacos on this order**, tap a saved line to edit it; **Add tacos** becomes **Save line** and **Clear** becomes **Cancel edit**. If you print while editing, the edited line replaces the original; it is never duplicated. With two or more plates, each line has a **Move…** menu to move it to another plate (it takes that plate's sides and merges with the same protein there), and each plate has a remove button that asks first when the plate has tacos. Tapping a saved line while a new one is half-built does nothing, so the unfinished line is not lost. Empty plates are dropped when printing. Lines always print in menu order within their plate.
+
+**The tally** sits under the header at every screen size. **This order** shows the tacos in the order (counting a chosen line that isn't added yet, because Print includes it) and the number of plates when there is more than one; screen readers hear it change. **Today** shows how many tacos the station has sent since 04:00 host time (or since the last [reset](#starting-numbers-over), if later), across every device, and refreshes every 10 seconds and after each accepted print; it shows “—” while unavailable and never blocks ordering. Tap either total to see it by protein; tap again to close. Reprints never add to the tally.
 
 The header shows **New order** until the service assigns a number when committing print intent, then shows the assigned order number and a **Reprint last order** button. **Order tools**, collapsed by default, contains:
 
-- the **Now Scooping** link, when order tracking is on;
+- the **On the Grill** link, when order tracking is on;
 - **Printer settings**: the CUPS queue, a readiness message, **Check printer** and setup notes;
 - a ticket preview for the current draft;
 - the last submitted order, its receipt and its print attempts;
@@ -243,23 +247,34 @@ Opening or closing Order tools never changes the draft. The app checks printer r
 
 ### The prep ticket
 
-Each ticket has a header with the date and time (`Sun 10/11 · 7:42 PM`), a large `#0043` order number, the display name, and totals (`3 SERVINGS | 7 SCOOPS`). One block follows per serving, then `END OF TICKET` and the ticket ID. Each serving block has `SERVING 1 OF 3`, a black scoop-count tag beside the container (`[3] SCOOPS · CUP`), one line per flavor (`2 × Chocolate Chip`), and its toppings or **No toppings**. Flavors and toppings always print in menu order. For example, a cup with 2 Chocolate Chip and 1 Strawberry is one serving: `[3] SCOOPS · CUP`, then `1 × Strawberry`, then `2 × Chocolate Chip`. Reprints start with an inverse **REPRINT** banner reading "Check for the first copy before building".
+Each ticket has a header with the date and time (`Sun 10/11 · 7:42 PM`), a large `#0043` order number, the customer name (skipped for a blank name, so the number isn't printed twice), and a totals box: `7 TACOS | 3 PLATES` (just `7 TACOS` for one plate) with the count per protein beneath it (`3 ASADA · 1 CHORIZO · 1 CHICKEN · 2 ADOBADA`). Then one block per plate, then `END OF TICKET` and the ticket ID. With more than one plate, each block starts with an inverse bar `PLATE 1 OF 3 · 3 TACOS`, and plates are separated by a rule. Each block has its sides (`SIDES  GRILLED ONIONS + GRILLED PEPPERS`, or `NO SIDES`) and one line per protein: a black quantity tag and the protein in large capitals (`[2] ASADA`). Reprints start with an inverse **REPRINT** banner reading "Check for the first copy before building".
 
-The Linux service renders the PDF, so printed times use **the Linux host's local time zone**. The ticket preview in Order tools uses the browser's time zone and a plain-text layout (`3 SCOOPS - CUP`, `1 x Strawberry`).
+The Linux service renders the PDF, so printed times use **the Linux host's local time zone**. The ticket preview in Order tools uses the browser's time zone and a plain-text layout (`PLATE 1 OF 3 - 3 TACOS`, `2 x Asada`).
 
 ### After printing
 
-- **Accepted:** the next empty order opens immediately with the next number. A toast such as "Order #0043 sent to the printer · Maria · 3 servings · 7 scoops" offers **Reprint** and disappears after six seconds.
+- **Accepted:** the next empty order opens immediately with the next number. A toast such as "Order #0043 sent to the printer · Maria · 7 tacos · 3 plates" offers **Reprint** and disappears after six seconds.
 - **Failed** (nothing was submitted) or **outcome unknown** (the job may or may not have printed): the order stays locked with a recovery panel offering **Reprint saved order** and **New order**, and an error toast stays until you dismiss it. An unknown outcome requires checking the physical output and pending CUPS jobs, then ticking **I checked the output and am ready to continue**, before you can reprint or start a new order. Nothing is ever resent automatically.
 - **Reprint last order** prints the previous ticket again with the same ticket ID, number, name and timestamp, plus the REPRINT banner. It never changes the draft you are currently building.
 
-## Now Scooping (build queue)
+### Starting numbers over
 
-Open **Now Scooping** from Order tools, or browse to `/queue/` on the same HTTPS origin from the build-station tablet. The queue depends on the Linux service. A static host or the dev server cannot show it.
+Order numbers count up across every device and never start over on their own. To start again at **#0001**, with the **Today** taco tally back at 0, for example at the start of an event, run this on the station:
 
-- Open orders appear oldest first. The header shows counts of open orders, servings to build and the oldest wait.
-- Each card shows the order number, display name, time placed and a wait badge: moss under 5 minutes, olive from 5 to 10, rust at 10 or more. Ages refresh at least every 30 seconds.
-- Each serving lists its flavors as rounded chips with a count bubble, and its toppings as separate outlined chips with a `+` icon. A serving without toppings shows a dashed **No toppings** chip.
+```sh
+sudo madres-order-pad-access reset-numbers   # on a station installed from a release
+npm run access -- reset-numbers              # from a checkout
+```
+
+It says which number came last, for example `the next order is #0001 (the last was #0042)`. The reset is refused, and nothing changes, while any order is still open on On the Grill, so one number never belongs to two open orders at once: mark them done first. With tracking off there is no queue to mark them on, so they stay open and the reset stays refused. It is also refused when no order has taken a number since the last reset. A reset changes only which number comes next and where the tally starts counting; the tally still also starts over at 04:00 each day. Printed tickets, reprints and the queue history keep their numbers, so an old **#0001** and a new **#0001** are different orders with different ticket IDs. Order identity has always been the ticket ID, never the number.
+
+## On the Grill (build queue)
+
+Open **On the Grill** from Order tools, or browse to `/queue/` on the same HTTPS origin from the grill tablet. The queue depends on the Linux service. A static host or the dev server cannot show it.
+
+- Open orders appear oldest first. The header shows open orders, **tacos to make** and the oldest wait, plus **tacos today** (the same station tally as the builder, refreshed with each queue update); tap it for the count by protein.
+- Each card shows the order number, display name (`Order #0043` when no name was given), time placed and a wait badge: green under 5 minutes, yellow from 5 to 10, red at 10 or more. Ages refresh at least every 30 seconds.
+- Each plate shows its sides as outlined chips (or a dashed **No sides** chip), then its tacos as rounded chips with a count bubble (`3 Asada`). Orders with several plates show a `Plate 1 of 2 · 3 tacos` heading and a divider for each plate.
 - **Mark #0043 done** takes one tap with no confirmation. The **Recently done** strip keeps the latest eight completed orders with **Undo**.
 - Cards are packed into 1, 2, 3 or 4 columns depending on the content width (below 640, 1000 and 1500 px, otherwise 4). Each card goes into the currently shortest column by measured height, leftmost on ties, so short cards leave no gaps. Cards re-pack only when the set of open orders or the column count changes, never on the 30-second refresh. `aria-posinset` and `aria-setsize` keep screen readers in age order.
 
@@ -282,8 +297,8 @@ The value must be exactly `true` or `false`; anything else stops the service at 
 
 While tracking is off:
 
-- the builder hides Now Scooping and `/queue/` shows "Order tracking is turned off";
-- queue GET routes (`/api/orders` and its SSE endpoint) return 404 with code `ORDER_TRACKING_DISABLED`;
+- the builder hides On the Grill and `/queue/` shows "Order tracking is turned off";
+- queue GET routes (`/api/orders` and its SSE endpoint) return 404 with code `ORDER_TRACKING_DISABLED`; the tally (`/api/tally`) stays available;
 - order submission, Done, and Undo POST routes still persist events;
 - printing, reprints, drafts, recovery and order numbers work normally;
 - saved order history and the print journal remain durable.
@@ -310,16 +325,16 @@ These rules hold across the browser and the service:
 - **One submission at a time.** The service serializes print requests in arrival order, allowing up to eight waiting requests. Waiting for a slot expires after 30 seconds without submission. An admitted request waits up to another 30 seconds for pending CUPS jobs to clear, checking once per second; if they remain, nothing is submitted for that attempt. Inspect the printer and `lpstat -o` before deliberately reprinting. Waiting requests are never replayed after restart.
 - **One active ordering tab per browser profile.** Separate profiles/devices have independent drafts and recovery state. Tabs in one profile share a workspace; revision checks reject stale writes with 409, and the stale tab shows “Open in another tab” (distinct from “Database needs attention”) until it reloads. The queue can be open on any number of devices.
 
-There is no background print queue or exactly-once print guarantee. Postgres centralizes order history; backups remain the operator’s responsibility. Other applications that print through CUPS bypass the service's lock.
+There is no background print queue or exactly-once print guarantee. Postgres centralizes order history; backups remain the operator’s responsibility. Other applications that print through CUPS bypass the service's lock, including Fiona's Order Pad on a shared station: each service waits for an empty CUPS queue, so prints from the two take turns, and a print fails safely with “No job was submitted” if the other app's job is still stuck after 30 seconds.
 
 ## PDF development printing
 
-Set these values in a development `.env`, using a separate local PostgreSQL 18 database such as `order_pad_dev`:
+Set these values in a development `.env`, using a separate local PostgreSQL 18 database such as `madres_order_pad_dev`:
 
 ```dotenv
-DATABASE_URL=postgresql://order_pad:YOUR_PASSWORD@127.0.0.1:5432/order_pad_dev
+DATABASE_URL=postgresql://madres_order_pad:YOUR_PASSWORD@127.0.0.1:5433/madres_order_pad_dev
 ORDER_PAD_PRINT_MODE=pdf
-ORDER_PAD_ORIGIN=http://localhost:4174
+ORDER_PAD_ORIGIN=http://localhost:4176
 ORDER_PAD_PROXY=direct
 ORDER_PAD_TURNSTILE_SITE_KEY=YOUR_LOCALHOST_SITE_KEY
 ORDER_PAD_TURNSTILE_SECRET_KEY=YOUR_LOCALHOST_SECRET_KEY
@@ -342,13 +357,13 @@ npm run access -- mint
 npm run start:printer
 ```
 
-Open [the local service](http://localhost:4174). Sign in with the development access code. Chromium supports Secure cookies on localhost; keep using the same hostname for its browser workspace. The app shows **PDF development mode — no physical printing**. **Print order** creates a normal numbered order and queue event in the development database, then saves a PDF instead of sending paper. Open Order tools → Last submitted order → **View PDF** to view or download it. Reprints create separate files with REPRINT marking. Saved files are named by attempt ID, excluded from Git in the default directory, and survive service restarts. Choose an output directory outside `build/` so static serving cannot expose it.
+Open [the local service](http://localhost:4176). Sign in with the development access code. Chromium supports Secure cookies on localhost; keep using the same hostname for its browser workspace. The app shows **PDF development mode — no physical printing**. **Print order** creates a normal numbered order and queue event in the development database, then saves a PDF instead of sending paper. Open Order tools → Last submitted order → **View PDF** to view or download it. Reprints create separate files with REPRINT marking. Saved files are named by attempt ID, excluded from Git in the default directory, and survive service restarts. Choose an output directory outside `build/` so static serving cannot expose it.
 
 The dispatch journal still records intent and outcomes. Lost replies or interrupted saves require acknowledgment and are never retried automatically. Viewing reads an existing file; it does not regenerate missing receipts. PDF mode still requires the service and local Postgres; `npm run dev` alone has no APIs. PDF inspection does not verify physical output or cutting.
 
 ## Configuration
 
-The service reads environment variables once at startup. `npm run start:printer` loads `.env` when it exists (`node --env-file-if-exists=.env`); variables already exported in the shell take precedence over `.env`. Copy [.env.example](.env.example) to start. Stations installed from releases keep these variables in `/etc/order-pad/order-pad.env` instead. Every variable is validated, and an invalid or missing required value stops startup:
+The service reads environment variables once at startup. `npm run start:printer` loads `.env` when it exists (`node --env-file-if-exists=.env`); variables already exported in the shell take precedence over `.env`. Copy [.env.example](.env.example) to start. Stations installed from releases keep these variables in `/etc/madres-order-pad/madres-order-pad.env` instead. Every variable is validated, and an invalid or missing required value stops startup:
 
 | Variable                         | Default                                               | Notes                                                                                                                                                                                                                                                                                        |
 | -------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -359,24 +374,24 @@ The service reads environment variables once at startup. `npm run start:printer`
 | `ORDER_PAD_TURNSTILE_SITE_KEY`   | _required_                                            | Public Turnstile widget key, configured for the exact application hostname.                                                                                                                                                                                                                  |
 | `ORDER_PAD_TURNSTILE_SECRET_KEY` | _required_                                            | Server-only Turnstile verification secret. Never put this in a browser build or Git.                                                                                                                                                                                                         |
 | `ORDER_PAD_QUEUE`                | `OrderPad`                                            | Name of the local USB CUPS queue: letters, digits, `_` and `-`, up to 80 characters. The default is not a real queue name; set this. The verified station uses `Star_TSP143`.                                                                                                                |
-| `ORDER_PAD_PORT`                 | `4174`                                                | Loopback port (1024–65535). The service binds to `127.0.0.1` only.                                                                                                                                                                                                                           |
+| `ORDER_PAD_PORT`                 | `4176`                                                | Loopback port (1024–65535). The service binds to `127.0.0.1` only.                                                                                                                                                                                                                           |
 | `ORDER_PAD_FONT`                 | `/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf` | Font embedded in receipt PDFs (`apt install fonts-dejavu-core`). PDF mode requires an explicit readable TTF path.                                                                                                                                                                            |
 | `ORDER_PAD_TRACKING_ENABLED`     | `true`                                                | Exactly `true` or `false`. See [Optional order tracking](#optional-order-tracking).                                                                                                                                                                                                          |
 | `ORDER_PAD_PRINT_MODE`           | `cups`                                                | Exactly `cups` or `pdf`; PDF mode saves receipt files and never calls CUPS.                                                                                                                                                                                                                  |
 | `ORDER_PAD_PDF_DIR`              | `.receipt-pdfs`                                       | PDF output directory, resolved from the working directory; only used in PDF mode. Files remain until manually removed.                                                                                                                                                                       |
 | `ORDER_PAD_ADMIN_ORIGIN`         | _unset (off)_                                         | Tailnet admin page origin, a root `https:` Tailscale Serve origin on `*.ts.net` that differs from `ORDER_PAD_ORIGIN`, e.g. `https://station.example.ts.net` (an explicit port such as `:8443` also works). The three admin variables are all-or-nothing.                                     |
-| `ORDER_PAD_ADMIN_SOCKET`         | _unset (off)_                                         | Absolute Unix socket path (at most 107 bytes) inside a directory owned by the service user with mode 700, e.g. `/run/order-pad/admin.sock`. A stale socket is replaced; any other file stops startup.                                                                                        |
-| `ORDER_PAD_ADMIN_CAPABILITY`     | _unset (off)_                                         | Tailscale app capability required in Serve’s `Tailscale-App-Capabilities` header, e.g. `fionasicecream.com/cap/order-pad-admin`. Grant it to tagged devices in the tailnet policy and pass it to `tailscale serve --accept-app-caps`. `ORDER_PAD_ADMIN_LOGINS` is retired and stops startup. |
+| `ORDER_PAD_ADMIN_SOCKET`         | _unset (off)_                                         | Absolute Unix socket path (at most 107 bytes) inside a directory owned by the service user with mode 700, e.g. `/run/madres-order-pad/admin.sock`. A stale socket is replaced; any other file stops startup.                                                                                 |
+| `ORDER_PAD_ADMIN_CAPABILITY`     | _unset (off)_                                         | Tailscale app capability required in Serve’s `Tailscale-App-Capabilities` header, e.g. `madrestacoshop.com/cap/order-pad-admin`. Grant it to tagged devices in the tailnet policy and pass it to `tailscale serve --accept-app-caps`. `ORDER_PAD_ADMIN_LOGINS` is retired and stops startup. |
 
 **Capture cutoff.** `ORDER_PAD_CAPTURE_FROM` separates old history from the live station. A ticket created before it is never added to the queue (`POST /api/orders` answers `{ excluded: true }`), and the service rejects `startOrder` when its own clock is earlier than the cutoff, so a cutoff in the future blocks all new orders until that time. The service uses its own clock for ticket timestamps, so keep the host clock accurate. Do not change the value after rollout, and never lower it to backfill history; events already stored are not removed or re-evaluated.
 
 **Variables used outside the service.** Docker Compose and the tests read these from `.env` too; the service ignores them:
 
-| Variable                                            | Used by                                                                                                                       |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `compose.yaml` creates the local database with them. Keep `DATABASE_URL` consistent with them (the example uses `order_pad`). |
-| `POSTGRES_PORT`                                     | Host loopback port Compose publishes (default `5432`). Keep `DATABASE_URL` consistent with it.                                |
-| `TEST_DATABASE_URL`                                 | `npm run test:postgres`. Must name a separate disposable database ending in `_test`; the tests clear its tables.              |
+| Variable                                            | Used by                                                                                                                                  |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `compose.yaml` creates the local database with them. Keep `DATABASE_URL` consistent with them (the example uses `madres_order_pad`).     |
+| `POSTGRES_PORT`                                     | Host loopback port Compose publishes (default `5433`, so it doesn't clash with Fiona's on 5432). Keep `DATABASE_URL` consistent with it. |
+| `TEST_DATABASE_URL`                                 | `npm run test:postgres`. Must name a separate disposable database ending in `_test`; the tests clear its tables.                         |
 
 **Start the service from the repository root.** It serves `./build` and checks the migrated database before listening. An unreachable database or missing schema stops startup. Keep environment configuration stable across restarts.
 
@@ -391,7 +406,8 @@ All `/api` responses use `Cache-Control: no-store`. Responses are JSON except th
 | `GET /api/database`                | none                                                                         | 200 `{ ready: true, menuRevision }` after checking the required schema; `menuRevision` rises with every menu change, so the builder knows to refetch the menu. 503 when unavailable.                                                                                                                                                                                                                                                                                                                                   |
 | `GET /api/station`                 | none                                                                         | `{ revision, draft, saved?: { ticket, attempts } }`, the browser workspace’s state; resolves the browser workspace and issues the opaque browser cookie when needed.                                                                                                                                                                                                                                                                                                                                                   |
 | `POST /api/station`                | `{ revision, operation, draft?, ticket?, attempt? }`                         | Updated workspace snapshot. A valid workspace cookie is required. `startOrder` accepts only `{ revision, operation: "startOrder", attempt }`; the service prepares the saved draft, allocates the number and timestamp, and returns the committed ticket before printing. Operations: `saveDraft`, `saveTicket`, `startOrder`, `startAttempt`, `finishAttempt`. 400 invalid input, 409 stale revision or invalid state transition, 503 unavailable/uncertain write.                                                    |
-| `GET /api/menu`                    | none                                                                         | `{ revision, choices: [{ id, category, position, data: { category, displayName, description? } }] }`, every flavor, container and topping in position order. 503 when the database is unavailable.                                                                                                                                                                                                                                                                                                                     |
+| `GET /api/menu`                    | none                                                                         | `{ revision, choices: [{ id, category, position, data: { category, displayName, description? } }] }`, every protein and side in position order. 503 when the database is unavailable.                                                                                                                                                                                                                                                                                                                                  |
+| `GET /api/tally`                   | none                                                                         | `{ since, tacos, byProtein: [{ protein, count }] }`: tacos in orders first submitted since 04:00 today (host time) and after the last `reset-numbers`, largest protein first. `since` stays the 04:00 day start. Counted from `submitted` order events, so reprints, Done and Undo never change it. Available whether or not tracking is on. 503 when the database is unavailable.                                                                                                                                     |
 | `GET /api/printer`                 | none                                                                         | 200 `{ ready, queue, message }` when the database is available. Includes `mode: "cups"                                                                                                                                                                                                                                                                                                                                                                                                                                 | "pdf"`. PDF mode checks its output directory and font; CUPS mode checks that the queue exists, is enabled, uses `usb://` and offers the Star variable-length and cut options. |
 | `POST /api/print`                  | `{ ticket, attemptId, reprint }`; `attemptId` matches `[A-Za-z0-9_-]{1,100}` | 200 `{ attemptId, result }`, where `result` is a `PrintAttemptResult`. Print failures are 200 with `result.status` of `failed` or `outcome-unknown`; 400 means invalid input; 503 with `code: "database-unavailable"` means the database gate rejected the request before printing. A matching saved pending intent owned by the browser workspace is required. 409 rejects missing workspaces or foreign intents without submission. The browser waits up to 240 seconds for the result; lost replies remain unknown. |
 | `GET /api/features`                | none                                                                         | `{ trackingEnabled }`, the setting the service is running with. Requires the database.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -439,59 +455,46 @@ Served only when the `ORDER_PAD_ADMIN_*` variables are set, on the Unix socket b
 | `POST /api/admin/access` | With the admin `Origin` and JSON, and a `requestId` matching `[A-Za-z0-9_-]{16,100}`, new for each change. `{ command: "mint", count, print?, requestId }` with an integer `count` from 1 to 5 returns `{ kind: "minted", codes: [{ code, redeemBy, slip?: { printed, job?, message } }] }`; slips print one at a time after the codes are committed, and after one fails the rest are skipped, so every code is returned valid. `print` is an optional boolean that defaults to `true`; with `false` no slip is printed and `slip` is absent (any other value is a 400). The admin page offers it as the “Print a slip for each code” checkbox, which is checked on every page load. `{ command: "revoke", target: "<code id>" \| "all", confirm: true, requestId }` returns `{ kind: "revoked", voided, signedOut }`. 400 invalid or unconfirmed, 409 a repeated `requestId`, a change already running, a mint over the unused-code limit (nothing minted) or a code that is no longer active, 503 an unconfirmed database change (no slip). |
 | `GET /menu`              | The menu page.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `GET /api/admin/menu`    | The same body as `GET /api/menu`. 503 when the database is unavailable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `POST /api/admin/menu`   | With the admin `Origin` and JSON, a new `requestId`, and the `revision` the change was based on: `{ command: "add", category, displayName, description? }`, `{ command: "edit", id, displayName, description? }`, `{ command: "remove", id }` or `{ command: "move", id, direction: "up" \| "down" }`. Returns the updated menu. 400 invalid, 409 a stale revision, a repeated `requestId`, a menu change already running, a duplicate name, a choice that is gone, a move past either end or removing the last flavor or container (nothing changed), 503 an unconfirmed database change (never retried).                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `POST /api/admin/menu`   | With the admin `Origin` and JSON, a new `requestId`, and the `revision` the change was based on: `{ command: "add", category, displayName, description? }`, `{ command: "edit", id, displayName, description? }`, `{ command: "remove", id }` or `{ command: "move", id, direction: "up" \| "down" }`. Returns the updated menu. 400 invalid, 409 a stale revision, a repeated `requestId`, a menu change already running, a duplicate name, a choice that is gone, a move past either end or removing the last protein (nothing changed), 503 an unconfirmed database change (never retried).                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## Data and persistence
 
 **PostgreSQL 18 on the app host is the only durable application store.**
 
-| Table              | Contents                                                                                                                                                              |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `station`          | One global increasing reference counter; numbers allocated only within committed first-order intent. Also the menu revision.                                          |
-| `fionas_choices`   | The menu: one row per flavor, container or topping, with `id`, `category`, `position` and a self-describing `data` jsonb (`{ category, displayName, description? }`). |
-| `workspaces`       | Independent drafts, revisions, latest ticket IDs and internal workspace keys; legacy anonymous records are preserved.                                                 |
-| `tickets`          | Immutable schema 2 tickets, keyed by ticket ID.                                                                                                                       |
-| `print_attempts`   | Pending intents and final attempt outcomes.                                                                                                                           |
-| `print_dispatches` | Exclusive service dispatch claims, results and completion timestamps. Pending claims are never replayed.                                                              |
-| `order_events`     | Append-only submission, completion and reopening events, with full immutable tickets.                                                                                 |
+| Table              | Contents                                                                                                                                                                                            |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `station`          | The order-number counter and the `order_events` ID after which numbering starts (moved by `reset-numbers`); numbers are allocated only within committed first-order intent. Also the menu revision. |
+| `madres_choices`   | The menu: one row per protein or side, with `id`, `category`, `position` and a self-describing `data` jsonb (`{ category, displayName, description? }`).                                            |
+| `workspaces`       | Independent drafts, revisions, latest ticket IDs and internal workspace keys; legacy anonymous records are preserved.                                                                               |
+| `tickets`          | Immutable schema 2 tickets, keyed by ticket ID.                                                                                                                                                     |
+| `print_attempts`   | Pending intents and final attempt outcomes.                                                                                                                                                         |
+| `print_dispatches` | Exclusive service dispatch claims, results and completion timestamps. Pending claims are never replayed.                                                                                            |
+| `order_events`     | Append-only submission, completion and reopening events, with full immutable tickets.                                                                                                               |
 
 Prisma also maintains migration metadata. First submissions commit the ticket, locked draft, attempt and queue event atomically. Finalizing an accepted attempt commits its outcome and next draft together. Stored data passes through shared validators. One service process owns writes and SSE versions; multiple printer services and direct database writes are unsupported.
 
-The browser holds transient view state and two opaque `Secure; HttpOnly; SameSite=Strict; Path=/` cookies: `__Host-order-pad-session` (8 hours; the server also ends it when its code is voided) and `__Host-order-pad-browser` (one year). No order data is stored in IndexedDB, localStorage, sessionStorage or an outbox. `access_workspaces` resolves each browser cookie to an internal workspace key, so a device keeps its workspace across access codes; the old anonymous cookie is not accepted for authenticated authorization. Clearing browser cookies creates a new workspace without deleting history.
+The browser holds transient view state and two opaque `Secure; HttpOnly; SameSite=Strict; Path=/` cookies: `__Host-madres-session` (8 hours; the server also ends it when its code is voided) and `__Host-madres-browser` (one year). No order data is stored in IndexedDB, localStorage, sessionStorage or an outbox. `access_workspaces` resolves each browser cookie to an internal workspace key, so a device keeps its workspace across access codes; the old anonymous cookie is not accepted for authenticated authorization. Clearing browser cookies creates a new workspace without deleting history.
 
 Authentication tables are `access_codes`, `auth_sessions`, `auth_rates`, `auth_events` and `access_workspaces`. Each code row records when it was minted, when it must be used by (`redeem_by`), when it was used (`redeemed_at`) and whether it was voided; a unique index on `auth_sessions.code_id` lets each code open at most one session, which records the device label. Codes are stored as Argon2id hashes and sessions as opaque token hashes. Authentication events record event type, optional access-code ID and hashed client IP, without codes or tokens; rows from before access codes keep their old user ID. Minute-by-minute cleanup removes up to 100 expired sessions and rate rows, up to 100 used, lapsed or voided codes with no session left, and up to 100 security events older than 90 days.
 
 A failed draft write or database health check blocks editing and printing until Postgres answers again. Authentication loss (the 8 hours ending, the station voiding the device’s code, or signing out) blocks interaction immediately, waits for active saves/prints to settle, and returns to login. After login, saved state is reloaded without replaying mutations or prints. A structured authentication rejection before print dispatch means nothing was submitted; a lost or ambiguous reply remains unknown. SSE checks authorization before snapshots and on 15-second heartbeats and closes exactly at session expiry.
 
-### Upgrading to the database menu
+### Starting from Fiona's Order Pad
 
-With no print attempt or CUPS job pending, stop the service, back up PostgreSQL, then run `npm run db:deploy` to apply the `fionas_choices` migration, rebuild with `npm run build` and `npm run build:printer`, and start the service. The migration creates `fionas_choices`, seeds it with the menu that used to be hard-coded (same names, same order) and adds `menu_revision` to `station`, so the builder looks and prints exactly as before until you change the menu. Stored drafts, tickets and queue events are untouched. To edit the menu you need the tailnet admin page (`ORDER_PAD_ADMIN_*`).
+Madres Order Pad starts with its own empty database. The committed migrations are Fiona's history up to the fork, edited in place for a fresh install: the menu table is `madres_choices` (seeded with Asada, Chicken, Chorizo and Adobada, and Grilled onions and Grilled peppers), and the default draft is an empty plate. Never point Madres at Fiona's database: the ticket shapes differ (plates of taco lines instead of servings) and the two stations keep separate numbers, workspaces, menus and access codes.
 
-### Upgrading to per-device access codes
-
-With no print attempt or CUPS job pending, stop the service, back up PostgreSQL, then run `npm run db:deploy` to apply the `device_access_codes` migration, rebuild with `npm run build` and `npm run build:printer`, and start the service. The migration voids every shared code and ends every session, so each device signs in once more with a code of its own: run `npm run access -- mint <count>` (or use the admin page) and hand out one slip per device. Workspaces follow the browser cookie, so drafts and recovery are kept. `npm run access -- mint` no longer voids anything; use `revoke` to sign everyone out.
-
-### Upgrading from personal accounts to access codes
-
-With no print attempt or CUPS job pending, stop the service, back up PostgreSQL, then run `npm run db:deploy` to apply the `access_codes` migration, rebuild with `npm run build` and `npm run build:printer`, start the service and run `npm run access -- mint`. The migration deletes `auth_users`, `auth_passkeys`, `auth_challenges`, `auth_tokens` and all sessions, so everyone signs in again with the new code; the security log is kept. Each browser that was used by exactly one account keeps that account’s workspace (draft and recovery). Workspaces from browsers shared by several accounts stay in `workspaces` as untouched archives and the browser starts with a new empty workspace, so settle pending work on shared devices first. `npm run auth` is replaced by `npm run access`.
-
-Queue projections select the latest event before filtering. A partial unique submission index and per-order advisory transaction locks prevent duplicate registrations. Workspace mutations use a transaction lock plus an expected revision to reject stale tabs in the same workspace. Edits in other workspaces do not invalidate that revision. A shared counter assigns unique numbers at first-order intent commit, above preserved counters and existing Postgres history. Abandoned editable drafts consume no numbers; committed failed/unknown prints retain their number. Reprints reuse the original number. The blank-name label is resolved only after number assignment; draft previews display “Assigned when printed”.
-
-Database waits are bounded (1 s service-operation queue, 1 s connection/acquisition, 2 s statements, 3 s driver queries, 4 s transactions). Missing/invalid configuration, an unreachable database, or missing schema stops startup. Failed post-commit broadcasting disconnects streams without changing a successful write result. Uncertain writes retire stream versions so reconnects discover commits with lost replies. No browser or print request is automatically retried.
-
-### Set up Postgres and upgrade the station
+### Set up Postgres from a checkout
 
 These steps run the service from a checkout, which is how development works. Stations should install releases instead: see [Station releases and automatic updates](#station-releases-and-automatic-updates), which also covers moving a checkout-based station over.
 
-1. Before switching, finish or reconcile drafts and all pending/ambiguous attempts. Close ordering tabs, stop the old service and back up PostgreSQL and legacy data. Apply the new migrations explicitly with `npm run db:deploy`; startup never migrates. Existing tickets, attempts, events and anonymous workspaces remain intact but are not automatically assigned to a signed-in browser. New authenticated workspaces start empty. Changing domains creates new browser cookies/workspaces; retain the old history and settle pending work before moving. Legacy IndexedDB and `.print-data/` remain untouched archives.
-2. Copy `.env.example` to `.env` (Git-ignored). Choose a local database password and update `DATABASE_URL` with its URL-encoded value. Set the real HTTPS origin and CUPS queue. Set `ORDER_PAD_CAPTURE_FROM` once to the rollout time in UTC; keep device clocks accurate and retain this cutoff across restarts.
-3. Install Docker with Compose, or run PostgreSQL 18 directly on this same app host. Remote database deployment is unsupported. For local Docker, run `docker compose up -d --wait`. Postgres binds only to loopback and uses a named volume mounted at `/var/lib/postgresql`, the PostgreSQL 18 image’s versioned data layout. Container recreation preserves it; `docker compose down --volumes` deletes database history.
-4. Run `npm ci`, `npm run db:deploy`, `npm run build`, and `npm run build:printer`. Migrations are explicit; startup never applies them. Client generation needs no database connection and runs automatically before checks and the printer build.
-5. Set both Turnstile keys and `ORDER_PAD_PROXY`, build the service, run `npm run access -- mint`, and configure the Cloudflare Tunnel as described in [Linux printing](docs/linux-printing.md). With no print attempt or CUPS job pending, stop the old service and start `npm run start:printer` from the repository root. Reload ordering and queue tabs together. A direct Node launcher such as `start-printer.local` must use `node --env-file=.env build-printer/server.mjs` or export all required configuration variables. For an existing systemd service, configure `EnvironmentFile=/absolute/path/to/order-pad/.env`, run `sudo systemctl daemon-reload`, then `sudo systemctl restart order-pad.service` instead of starting a second process. The verified Mint station uses this systemd service; its process must restart after rebuilding the service.
+1. Copy `.env.example` to `.env` (Git-ignored). Choose a local database password and update `DATABASE_URL` with its URL-encoded value. Set the real HTTPS origin and CUPS queue. Set `ORDER_PAD_CAPTURE_FROM` once to the rollout time in UTC; keep device clocks accurate and retain this cutoff across restarts.
+2. Install Docker with Compose, or run PostgreSQL 18 directly on this same app host. Remote database deployment is unsupported. For local Docker, run `docker compose up -d --wait`. Postgres binds only to loopback and uses a named volume mounted at `/var/lib/postgresql`, the PostgreSQL 18 image’s versioned data layout. Container recreation preserves it; `docker compose down --volumes` deletes database history.
+3. Run `npm ci`, `npm run db:deploy`, `npm run build`, and `npm run build:printer`. Migrations are explicit; startup never applies them. Client generation needs no database connection and runs automatically before checks and the printer build.
+4. Set both Turnstile keys and `ORDER_PAD_PROXY`, build the service, run `npm run access -- mint`, and configure the Cloudflare Tunnel as described in [Linux printing](docs/linux-printing.md). Start `npm run start:printer` from the repository root. A direct Node launcher such as `start-printer.local` must use `node --env-file=.env build-printer/server.mjs` or export all required configuration variables.
 
 `npm run test:postgres:volume` creates its own disposable container and volume, verifies persistence after container recreation, and cleans them up. Docker access is required; it does not touch the station database.
 
-For integration tests, create a separate disposable database ending in `_test`, set `TEST_DATABASE_URL`, and run `npm run test:postgres`. The script applies migrations and clears only that test database’s station and authentication tables between tests. With the example Docker configuration, create it using `docker compose exec postgres sh -c 'createdb -U "$POSTGRES_USER" order_pad_test'`. CI provisions its own PostgreSQL 18 service. Do not point tests at station history.
+For integration tests, create a separate disposable database ending in `_test`, set `TEST_DATABASE_URL`, and run `npm run test:postgres`. The script applies migrations and clears only that test database’s station and authentication tables between tests. With the example Docker configuration, create it using `docker compose exec postgres sh -c 'createdb -U "$POSTGRES_USER" madres_order_pad_test'`. CI provisions its own PostgreSQL 18 service. Do not point tests at station history.
 
 Back up all Postgres tables together, for example with `pg_dump` through the container. Keep the volume intact across updates. Database loss includes drafts and print history, so never reset or restore it while a print may be unresolved. A restore to an earlier backup cannot establish whether a newer physical ticket printed; reconcile paper and CUPS first.
 
@@ -506,20 +509,20 @@ Use Studio to look, not to edit. Studio can change and delete rows, and every ha
 - Changing a workspace draft or revision causes conflicts in open browsers.
 - Changing an attempt or dispatch can hide an unknown print outcome, so staff may reprint a ticket that already printed.
 
-On the station database, connect with a read-only role so a stray click cannot write. Create it once (with the example Docker configuration, run `docker compose exec postgres psql -U order_pad order_pad`):
+On the station database, connect with a read-only role so a stray click cannot write. Create it once (with the example Docker configuration, run `docker compose exec postgres psql -U madres_order_pad madres_order_pad`):
 
 ```sql
-CREATE ROLE order_pad_readonly LOGIN PASSWORD 'choose-a-password';
-GRANT CONNECT ON DATABASE order_pad TO order_pad_readonly;
-GRANT USAGE ON SCHEMA public TO order_pad_readonly;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO order_pad_readonly;
-ALTER DEFAULT PRIVILEGES FOR ROLE order_pad IN SCHEMA public GRANT SELECT ON TABLES TO order_pad_readonly;
+CREATE ROLE madres_order_pad_readonly LOGIN PASSWORD 'choose-a-password';
+GRANT CONNECT ON DATABASE madres_order_pad TO madres_order_pad_readonly;
+GRANT USAGE ON SCHEMA public TO madres_order_pad_readonly;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO madres_order_pad_readonly;
+ALTER DEFAULT PRIVILEGES FOR ROLE madres_order_pad IN SCHEMA public GRANT SELECT ON TABLES TO madres_order_pad_readonly;
 ```
 
 Then pass its URL instead of the service’s:
 
 ```sh
-npm run db:studio -- --url="postgresql://order_pad_readonly:choose-a-password@127.0.0.1:5432/order_pad"
+npm run db:studio -- --url="postgresql://madres_order_pad_readonly:choose-a-password@127.0.0.1:5433/madres_order_pad"
 ```
 
 Edits in Studio then fail with a permission error. Never use Studio to repair a print record; reconcile paper and CUPS first.
@@ -533,7 +536,7 @@ Stations run tested, verified releases instead of building from a checkout. A re
 1. Tag a commit on `main` and push the tag: `git tag v1.4.0 origin/main && git push origin v1.4.0`. The tag is the release’s version; `package.json`’s `version` is not used, so nothing needs bumping first.
 2. The **Release** workflow:
    1. Runs the full Checks suite.
-   2. Packages `order-pad-v1.4.0-linux-x64.tar.gz`. The tarball holds `build/`, `build-printer/`, the migrations, production `node_modules`, the Node runtime named in [.node-version](.node-version), `deploy/` and `release.json`.
+   2. Packages `madres-order-pad-v1.4.0-linux-x64.tar.gz`. The tarball holds `build/`, `build-printer/`, the migrations, production `node_modules`, the Node runtime named in [.node-version](.node-version), `deploy/` and `release.json`.
    3. Migrates a fresh PostgreSQL 18 with the package’s own Prisma, then starts the packaged server.
    4. Records signed build provenance.
    5. Publishes the GitHub release. Its assets are the tarball, its `.sigstore.json` bundle, `SHA256SUMS` and `install-station.sh`.
@@ -542,46 +545,46 @@ A tag that isn’t `vX.Y.Z` or `vX.Y.Z-pre`, or a stable tag on a commit outside
 
 ### What a station does
 
-`order-pad-update.timer` runs the updater as root every 15 minutes. Outside the update window it does nothing, not even a network request. Inside the window (with at least `QUIET_MINUTES` + `MIN_WINDOW_LEFT_MINUTES` left), the installed release:
+`madres-order-pad-update.timer` runs the updater as root every 15 minutes. Outside the update window it does nothing, not even a network request. Inside the window (with at least `QUIET_MINUTES` + `MIN_WINDOW_LEFT_MINUTES` left), the installed release:
 
 1. **Chooses a release.** It asks GitHub for releases (anonymously, with a cached ETag) and picks `PIN`, or else the newest newer release on its channel. It skips any release that already failed on this station.
-2. **Verifies and stages it.** It downloads the tarball and checks it against `SHA256SUMS`. With `VERIFY=sigstore` it also uses `cosign` to confirm that this repository’s release workflow built that file at that tag. Then it unpacks the tarball to `/opt/order-pad/releases/<tag>/`.
-3. **Hands over.** With `AUTO_APPLY=true` it hands over to the new release’s own `apply` step. A fix to installing therefore ships with the release that needs it. With `AUTO_APPLY=false` it stops here and waits for `order-pad-ops apply <tag>`.
+2. **Verifies and stages it.** It downloads the tarball and checks it against `SHA256SUMS`. With `VERIFY=sigstore` it also uses `cosign` to confirm that this repository’s release workflow built that file at that tag. Then it unpacks the tarball to `/opt/madres-order-pad/releases/<tag>/`.
+3. **Hands over.** With `AUTO_APPLY=true` it hands over to the new release’s own `apply` step. A fix to installing therefore ships with the release that needs it. With `AUTO_APPLY=false` it stops here and waits for `madres-order-pad-ops apply <tag>`.
 
 The `apply` step then:
 
 1. **Holds manual migrations.** It stops if the release brings a migration listed in [deploy/manual-migrations](deploy/manual-migrations).
 2. **Waits until the station is idle.** It needs no pending CUPS job, and no draft edit, order, print attempt or outcome, Done/Undo or sign-in for `QUIET_MINUTES`. It compares database activity rather than timestamps, because attempt times come from browser clocks. If anything changed, it tries again on the next tick.
 3. **Stops the service.** A job already sent to `lp` records its outcome first. Any new print is refused with “No job was submitted”.
-4. **Backs up the database.** It runs `BACKUP_COMMAND` into `/var/backups/order-pad/` and checks the result is a `pg_dump` archive. If the backup fails, the running release starts again and nothing changes.
+4. **Backs up the database.** It runs `BACKUP_COMMAND` into `/var/backups/madres-order-pad/` and checks the result is a `pg_dump` archive. If the backup fails, the running release starts again and nothing changes.
 5. **Applies pending migrations** with the release’s Prisma. If a migration fails, updates are **blocked** and the previous release starts again.
-6. **Switches over.** It points `/opt/order-pad/current` at the new release and restarts. The release must answer `/api/auth/config` and stay up without restarting for 30 seconds. If not, the previous release runs again and the new tag is never retried automatically. If the previous release also fails, updates are blocked.
+6. **Switches over.** It points `/opt/madres-order-pad/current` at the new release and restarts. The release must answer `/api/auth/config` and stay up without restarting for 30 seconds. If not, the previous release runs again and the new tag is never retried automatically. If the previous release also fails, updates are blocked.
 
 The updater never restores a backup and never resends a print. Returning to the previous release after a migration works only because migrations are expand-only (invariant 15 in [AGENTS.md](AGENTS.md)).
 
-| Path                             | Contents                                                                                                                                                         |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/opt/order-pad/releases/<tag>/` | Unpacked releases, owned by root. `/opt/order-pad/current` points at the running one. The current, previous and newer staged releases are kept.                  |
-| `/etc/order-pad/order-pad.env`   | The service variables from [Configuration](#configuration), mode 0640 `root:order-pad`.                                                                          |
-| `/etc/order-pad/updater.conf`    | Window, time zone, channel, pin, verification and backup command. See [deploy/updater.conf.example](deploy/updater.conf.example). Unknown keys stop the updater. |
-| `/var/lib/order-pad/updater/`    | `state.json` (previous release, releases not retried, GitHub cache) and `BLOCKED` with the reason.                                                               |
-| `/var/backups/order-pad/`        | `pg_dump` archives from before each install, newest `BACKUP_KEEP` kept.                                                                                          |
+| Path                                         | Contents                                                                                                                                                         |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/opt/madres-order-pad/releases/<tag>/`      | Unpacked releases, owned by root. `/opt/madres-order-pad/current` points at the running one. The current, previous and newer staged releases are kept.           |
+| `/etc/madres-order-pad/madres-order-pad.env` | The service variables from [Configuration](#configuration), mode 0640 `root:madres-order-pad`.                                                                   |
+| `/etc/madres-order-pad/updater.conf`         | Window, time zone, channel, pin, verification and backup command. See [deploy/updater.conf.example](deploy/updater.conf.example). Unknown keys stop the updater. |
+| `/var/lib/madres-order-pad/updater/`         | `state.json` (previous release, releases not retried, GitHub cache) and `BLOCKED` with the reason.                                                               |
+| `/var/backups/madres-order-pad/`             | `pg_dump` archives from before each install, newest `BACKUP_KEEP` kept.                                                                                          |
 
-The service runs as the `order-pad` system user. It cannot change its own code, and it can’t read `/home` (`ProtectHome`), so keep fonts and PDF folders elsewhere. On a station, run these with `sudo`:
+The service runs as the `madres-order-pad` system user. It cannot change its own code, and it can’t read `/home` (`ProtectHome`), so keep fonts and PDF folders elsewhere. On a station, run these with `sudo`:
 
-| Command                                                         | What it does                                                                                                         |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `order-pad-ops status`                                          | Installed, previous and staged releases, the window, and whether updates are blocked.                                |
-| `order-pad-ops check`                                           | Dry run: which release would be installed, ignoring the window.                                                      |
-| `order-pad-ops idle`                                            | Watches for `QUIET_MINUTES` and reports whether the station is idle.                                                 |
-| `order-pad-ops update --now`                                    | What the timer does, ignoring the window. It still waits for the station to be idle.                                 |
-| `order-pad-ops apply <tag> [--now] [--allow-manual-migrations]` | Installs a staged release, for `AUTO_APPLY=false` or held migrations. Read the release notes first.                  |
-| `order-pad-ops rollback`                                        | Runs the previous release again. The database keeps the newer migrations; that release is not retried automatically. |
-| `order-pad-ops unblock`                                         | Allows updates again after you fix what blocked them.                                                                |
-| `order-pad-access <mint [1-5]\|status\|revoke>`                 | The access-code command (`npm run access` on a checkout), run as the service user with the station’s settings.       |
-| `journalctl -u order-pad-update`                                | The updater’s log.                                                                                                   |
+| Command                                                                | What it does                                                                                                         |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `madres-order-pad-ops status`                                          | Installed, previous and staged releases, the window, and whether updates are blocked.                                |
+| `madres-order-pad-ops check`                                           | Dry run: which release would be installed, ignoring the window.                                                      |
+| `madres-order-pad-ops idle`                                            | Watches for `QUIET_MINUTES` and reports whether the station is idle.                                                 |
+| `madres-order-pad-ops update --now`                                    | What the timer does, ignoring the window. It still waits for the station to be idle.                                 |
+| `madres-order-pad-ops apply <tag> [--now] [--allow-manual-migrations]` | Installs a staged release, for `AUTO_APPLY=false` or held migrations. Read the release notes first.                  |
+| `madres-order-pad-ops rollback`                                        | Runs the previous release again. The database keeps the newer migrations; that release is not retried automatically. |
+| `madres-order-pad-ops unblock`                                         | Allows updates again after you fix what blocked them.                                                                |
+| `madres-order-pad-access <mint [1-5]\|status\|revoke>`                 | The access-code command (`npm run access` on a checkout), run as the service user with the station’s settings.       |
+| `journalctl -u madres-order-pad-update`                                | The updater’s log.                                                                                                   |
 
-Installing a release never replaces the systemd units. When a release ships different ones, the updater’s log says so; then run `sudo bash /opt/order-pad/current/deploy/install-station.sh --release <installed tag>` to refresh the units.
+Installing a release never replaces the systemd units. When a release ships different ones, the updater’s log says so; then run `sudo bash /opt/madres-order-pad/current/deploy/install-station.sh --release <installed tag>` to refresh the units.
 
 ### Set up a new station
 
@@ -594,29 +597,12 @@ You need:
 
 Steps:
 
-1. **Start PostgreSQL.** For Docker, put [compose.yaml](compose.yaml) and a `.env` holding only the `POSTGRES_*` variables in a folder such as `/etc/order-pad/postgres/`, then run `docker compose up -d --wait` there. The container is named after the folder, for example `postgres-postgres-1`.
-2. **Write the settings.** Download `install-station.sh` from the release you want and run `sudo bash install-station.sh --release vX.Y.Z`. The first run writes `/etc/order-pad/order-pad.env` (from `.env.example`) and `/etc/order-pad/updater.conf`, then stops.
-3. **Fill them in:** the database URL, capture cutoff, origin, Turnstile keys and CUPS queue, plus `BACKUP_COMMAND` with your container name. Delete the two `.edit-*` marker files in `/etc/order-pad/`.
-4. **Install.** Run the installer again. It migrates the empty database, starts `order-pad.service` from `/opt/order-pad/current` and checks it answers.
-5. **Hand out codes.** Run `sudo order-pad-access mint`, then set up the tunnel or Serve.
+1. **Start PostgreSQL.** For Docker, put [compose.yaml](compose.yaml) and a `.env` holding only the `POSTGRES_*` variables in a folder such as `/etc/madres-order-pad/postgres/`, then run `docker compose up -d --wait` there. The compose file names its project, so the container is `madres-order-pad-postgres-1` (Fiona's is named after its folder, so the two never clash).
+2. **Write the settings.** Download `install-station.sh` from the release you want and run `sudo bash install-station.sh --release vX.Y.Z`. The first run writes `/etc/madres-order-pad/madres-order-pad.env` (from `.env.example`) and `/etc/madres-order-pad/updater.conf`, then stops.
+3. **Fill them in:** the database URL, capture cutoff, origin, Turnstile keys and CUPS queue, plus `BACKUP_COMMAND` with your container name. Delete the two `.edit-*` marker files in `/etc/madres-order-pad/`.
+4. **Install.** Run the installer again. It migrates the empty database, starts `madres-order-pad.service` from `/opt/madres-order-pad/current` and checks it answers.
+5. **Hand out codes.** Run `sudo madres-order-pad-access mint`, then set up the tunnel or Serve.
 6. **Turn on updates.** When the station works, run the installer once more with `--enable-timer`.
-
-### Move a checkout-based station to releases
-
-1. **Record what the old service actually uses.** Run `sudo cat /proc/$(systemctl show -p MainPID --value order-pad)/environ | tr '\0' '\n'`. The unit’s `Environment=` lines apply only where the environment file doesn’t set a variable.
-2. **Write the settings.** Run `sudo bash install-station.sh --release vX.Y.Z --adopt-env /path/to/checkout/.env`. It copies `.env` without its `POSTGRES_*` and `TEST_DATABASE_URL` lines, writes `updater.conf`, and stops for review.
-3. **Review them.**
-   - Make sure `/etc/order-pad/order-pad.env` has every value from step 1, including `ORDER_PAD_ORIGIN` and `ORDER_PAD_QUEUE`.
-   - Keep `ORDER_PAD_CAPTURE_FROM` exactly as it was.
-   - Keep `ORDER_PAD_ADMIN_SOCKET=/run/order-pad/admin.sock`.
-   - Set `BACKUP_COMMAND` to the running container (`docker ps`).
-   - Set `AUTO_APPLY=false` for the first night.
-   - Delete the `.edit-*` marker files.
-4. **Switch over** at a quiet time with no print pending: `sudo bash install-station.sh --release vX.Y.Z --replace-unit`. It stops the old service, moves its unit and drop-ins to `/etc/order-pad/previous-unit/`, backs up the database and starts the release. The Docker database and the checkout’s `.env` (which Compose still reads) stay as they are.
-5. **Check it.** Confirm `tailscale serve status` still points at the admin socket and cloudflared still reaches `127.0.0.1:4174`. Run the physical acceptance checks and reload every tab.
-6. **Turn on updates.** Run the installer with `--enable-timer`. After a release stages cleanly overnight, set `AUTO_APPLY=true`.
-
-To go back, stop and disable `order-pad.service` and `order-pad-update.timer`, move the files from `previous-unit/` back to `/etc/systemd/system/`, then run `sudo systemctl daemon-reload` and start the old service.
 
 ## Updates and offline use
 
@@ -624,16 +610,12 @@ After one online visit, the service worker caches static assets. HTML navigation
 
 An open tab checks for a new version on load, when you return to the tab, when the device comes back online, and every five minutes. A downloaded update is applied with an automatic reload when the tab is hidden, within ten seconds of loading, or after a minute without input. It is held back while a print is in flight, an unknown outcome awaits acknowledgment, database access is blocked, a draft write is pending, or the draft is still loading. The draft and queue recover after the reload. See [src/lib/app-update.ts](src/lib/app-update.ts) and [src/service-worker/index.ts](src/service-worker/index.ts).
 
-## Upgrading a station with old browser data
-
-The Postgres-backed app never opens `order-pad-v1`. It does not rename, migrate, clear or reset v1/v2 browser records, and it no longer reads or writes `.print-data/` print journals. Preserve both archives for manual reconciliation, and inspect pending output before rollout. Previous browser drafts, last receipts, attempts and unpublished outbox entries are not automatically transferred to Postgres; complete or reconcile them with the old version first. Existing centralized queue events remain available. See the [station upgrade steps](#set-up-postgres-and-upgrade-the-station).
-
 ## Known limits and deferred work
 
 - Independent order-taking sessions are supported across browser profiles/devices. Tabs in the same profile share a workspace and stale tabs must reload. One Linux service owns the shared printer and SSE versions. Ticket IDs remain queue identity.
 - `accepted` means queued in CUPS. The app has no live hardware sensors.
-- The npm launcher runs in the foreground. Stations run `order-pad.service` from an installed release (see [Station releases and automatic updates](#station-releases-and-automatic-updates)). The cloudflared service keeps the tunnel running, not Node. Check host sleep settings before event use (see [docs/linux-printing.md](docs/linux-printing.md)).
-- Physical acceptance of the current receipt layout, REPRINT, hardware errors and interruption recovery is still open.
+- The npm launcher runs in the foreground. Stations run `madres-order-pad.service` from an installed release (see [Station releases and automatic updates](#station-releases-and-automatic-updates)). The cloudflared service keeps the tunnel running, not Node. Check host sleep settings before event use (see [docs/linux-printing.md](docs/linux-printing.md)).
+- Physical acceptance of the plate receipt layout, REPRINT, hardware errors, interruption recovery and back-to-back printing with Fiona's Order Pad is still open.
 
 ## Documentation
 
@@ -642,6 +624,6 @@ The Postgres-backed app never opens `order-pad-v1`. It does not rename, migrate,
 | [AGENTS.md](AGENTS.md)                                           | Guide for coding agents and contributors: invariants, code map, change recipes and testing.                            |
 | [docs/linux-printing.md](docs/linux-printing.md)                 | Setting up, updating and restarting the Linux station, CUPS options, the verified setup, and the acceptance checklist. |
 | [docs/verification.md](docs/verification.md)                     | Dated log of automated checks and owner-reported hardware results.                                                     |
-| [docs/printing-compatibility.md](docs/printing-compatibility.md) | Background on the earlier Android PassPRNT route and official Star sources.                                            |
-| [docs/hardware-test.md](docs/hardware-test.md)                   | Device evidence and the earlier PassPRNT hardware checklist.                                                           |
-| [design/IMPLEMENTATION.md](design/IMPLEMENTATION.md)             | The original design brief for the builder, prep ticket and queue: ordering rules and layout specs.                     |
+| [docs/printing-compatibility.md](docs/printing-compatibility.md) | Background on the earlier Android PassPRNT route and official Star sources, inherited from Fiona's Order Pad.          |
+| [docs/hardware-test.md](docs/hardware-test.md)                   | Device evidence and the earlier PassPRNT hardware checklist, inherited from Fiona's Order Pad.                         |
+| [design/IMPLEMENTATION.md](design/IMPLEMENTATION.md)             | The design brief for the builder, tally, prep ticket and queue: ordering rules and layout specs.                       |

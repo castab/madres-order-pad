@@ -6,17 +6,17 @@
 <svelte:head><title>Sign in · Order Pad</title></svelte:head>
 <div class="auth-page signin">
   <div class="signin-brand">
-    <img src="/logo.svg" alt="Fiona's Ice Cream" width="113" height="60" />
+    <img src="/logo-white.png" alt="Madres Taco Shop" width="175" height="60" />
     <span class="auth-product">Order Pad</span>
     <p class="signin-line">
-      Take orders, print prep tickets and keep the scoop line moving.
+      Take taco orders, print prep tickets and keep the grill moving.
     </p>
   </div>
   <main class="signin-form">
     <div class="auth-column auth-stack">
       <div class="auth-heading">
         <h1>Sign in</h1>
-        <p>For Fiona’s staff. Enter this device’s access code.</p>
+        <p>For Madres staff. Enter this device’s access code.</p>
       </div>
       <LoginForm />
       <section class="code-help" aria-labelledby="code-help-title">

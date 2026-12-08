@@ -11,14 +11,14 @@ SELECT 'legacy', revision,
   latest_ticket_id FROM station;
 -- A station-less upgrade can still contain ticket history.
 INSERT INTO workspaces (id, draft)
-SELECT 'legacy', '{"name":"","servings":[],"editor":{"flavors":[],"container":"","toppings":[]}}'::jsonb
+SELECT 'legacy', '{"name":"","plates":[{"lines":[],"sides":[]}],"activePlate":0,"editor":{"protein":"","quantity":1}}'::jsonb
 WHERE NOT EXISTS (SELECT 1 FROM workspaces) AND EXISTS (SELECT 1 FROM tickets);
 ALTER TABLE tickets ADD COLUMN workspace_id text;
 UPDATE tickets SET workspace_id = 'legacy';
 ALTER TABLE tickets ALTER COLUMN workspace_id SET NOT NULL;
 ALTER TABLE tickets ADD CONSTRAINT tickets_workspace_fk FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
 INSERT INTO station (id, draft) VALUES
-(1, '{"name":"","servings":[],"editor":{"flavors":[],"container":"","toppings":[]}}'::jsonb)
+(1, '{"name":"","plates":[{"lines":[],"sides":[]}],"activePlate":0,"editor":{"protein":"","quantity":1}}'::jsonb)
 ON CONFLICT DO NOTHING;
 UPDATE station SET reference_counter = GREATEST(reference_counter,
   COALESCE((SELECT MAX((content->>'reference')::bigint) FROM tickets), 0),

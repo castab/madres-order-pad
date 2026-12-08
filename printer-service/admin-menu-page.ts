@@ -2,9 +2,8 @@ import { adminDocument } from './admin-page';
 import { maxChoiceDescription, maxChoiceName } from '../src/lib/tickets/menu';
 
 const sections = [
-  { category: 'flavor', title: 'Flavors', one: 'flavor' },
-  { category: 'container', title: 'Containers', one: 'container' },
-  { category: 'topping', title: 'Toppings', one: 'topping' },
+  { category: 'protein', title: 'Proteins', one: 'protein' },
+  { category: 'side', title: 'Sides', one: 'side' },
 ] as const;
 
 /** The tailnet menu editor: every change names the revision it saw and runs once. */
@@ -143,7 +142,7 @@ function row(section, choice, index, count) {
     button('Move ' + name + ' up', 'secondary icon', '↑', () => change({ command: 'move', id: choice.id, direction: 'up' }, name + ' moved up.'), index === 0),
     button('Move ' + name + ' down', 'secondary icon', '↓', () => change({ command: 'move', id: choice.id, direction: 'down' }, name + ' moved down.'), index === count - 1),
     button('Edit ' + name, 'secondary', 'Edit', () => edit(choice), false),
-    button('Remove ' + name, 'danger', 'Remove', () => ask(section, choice), section.category !== 'topping' && count === 1),
+    button('Remove ' + name, 'danger', 'Remove', () => ask(section, choice), section.category === 'protein' && count === 1),
   );
   item.append(who, buttons);
   return item;

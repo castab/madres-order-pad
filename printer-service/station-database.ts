@@ -9,6 +9,7 @@ import {
 } from '../src/lib/tickets/order';
 import { onMenu } from '../src/lib/tickets/menu';
 import { readMenu } from './menu-database';
+import { highestNumber } from './numbering';
 import {
   parseAttempt,
   parseAttemptResult,
@@ -57,7 +58,7 @@ export class PostgresStationRepository
       (SELECT attempt_id FROM print_dispatches LIMIT 1) AS dispatch_id,
       (SELECT event_id FROM order_events LIMIT 1) AS event_id,
       (SELECT menu_revision FROM station WHERE id = 1) AS menu_revision,
-      (SELECT id FROM fionas_choices LIMIT 1) AS choice_id`;
+      (SELECT id FROM madres_choices LIMIT 1) AS choice_id`;
   }
   private async workspace(
     tx: Prisma.TransactionClient,
@@ -228,13 +229,7 @@ export class PostgresStationRepository
           if (current.submittedTicketId || attempt.reprint || attempt.result)
             throw new StationConflict('Invalid first order intent.');
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(721404)::text`;
-          const counter = await tx.station.findUnique({ where: { id: 1 } });
-          const high = counter?.referenceCounter ?? 0n;
-          // Include explicit queue registrations and preserved centralized history.
-          const refs = await tx.$queryRaw<
-            { high: bigint }[]
-          >`SELECT COALESCE(MAX((order_jsonb->>'reference')::bigint),0) AS high FROM order_events`;
-          const next = (high > refs[0].high ? high : refs[0].high) + 1n;
+          const next = (await highestNumber(tx)) + 1n;
           const reference = String(next);
           const prepared = prepareDraftForPrint(current);
           const ticket = draftTicket(

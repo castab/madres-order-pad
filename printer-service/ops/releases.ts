@@ -18,7 +18,8 @@ export interface ReleaseManifest {
   readonly arch: 'linux-x64';
 }
 
-export const tarballName = (tag: string) => `order-pad-${tag}-linux-x64.tar.gz`;
+export const tarballName = (tag: string) =>
+  `madres-order-pad-${tag}-linux-x64.tar.gz`;
 export const bundleName = (tag: string) => `${tarballName(tag)}.sigstore.json`;
 
 export function parseTag(tag: string) {

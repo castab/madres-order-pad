@@ -16,7 +16,7 @@ import { AccessRefused, type MintedCode } from './access-admin';
 
 const origin = new URL('https://station.example.ts.net:8443');
 const host = origin.host;
-const capability = 'fionasicecream.com/cap/order-pad-admin';
+const capability = 'madrestacoshop.com/cap/order-pad-admin';
 const granted = JSON.stringify({ [capability]: [{}] });
 const phone = '100.101.102.104';
 const redeemBy = new Date('2026-10-18T16:00:00.000Z');
@@ -189,13 +189,18 @@ describe('tailnet admin listener', () => {
 
   it('serves only the logo and font the page uses', async () => {
     const { send } = await admin();
-    const logo = await send('/logo.svg');
+    const logo = await send('/logo-white.png');
     expect(logo.status).toBe(200);
-    expect(logo.headers['content-type']).toBe('image/svg+xml');
-    expect((await send('/fonts/poppins-600.ttf')).headers['content-type']).toBe(
-      'font/ttf',
+    expect(logo.headers['content-type']).toBe('image/png');
+    expect((await send('/fonts/jost-600.woff2')).headers['content-type']).toBe(
+      'font/woff2',
     );
-    for (const path of ['/icon.svg', '/fonts/OFL.txt', '/../package.json'])
+    for (const path of [
+      '/logo.png',
+      '/icon-192.png',
+      '/fonts/OFL.txt',
+      '/../package.json',
+    ])
       expect((await send(path)).status).toBe(404);
   });
 
@@ -552,9 +557,9 @@ describe('tailnet menu admin', () => {
   const add = (extra: Record<string, unknown> = {}) => ({
     command: 'add',
     revision: 0,
-    category: 'flavor',
-    displayName: 'Mint Chip',
-    description: 'Cool and green.',
+    category: 'protein',
+    displayName: 'Al Pastor',
+    description: 'Spit-roasted pork.',
     ...extra,
   });
 
@@ -590,12 +595,12 @@ describe('tailnet menu admin', () => {
     const { send } = await admin();
     const body = JSON.parse((await send(adminMenuPath)).body);
     expect(body.revision).toBe(0);
-    expect(body.choices).toHaveLength(15);
+    expect(body.choices).toHaveLength(6);
     expect(body.choices[0]).toEqual({
-      id: 'flavor-0',
-      category: 'flavor',
+      id: 'protein-0',
+      category: 'protein',
       position: 0,
-      data: { category: 'flavor', displayName: 'Chocolate' },
+      data: { category: 'protein', displayName: 'Asada' },
     });
   });
 
@@ -621,11 +626,11 @@ describe('tailnet menu admin', () => {
   it.each([
     add({ requestId: undefined }),
     add({ requestId: 'short' }),
-    add({ category: 'cone' }),
+    add({ category: 'topping' }),
     add({ displayName: '' }),
     add({ displayName: 'x'.repeat(41) }),
     add({ revision: -1 }),
-    { command: 'move', revision: 0, id: 'flavor-0', direction: 'sideways' },
+    { command: 'move', revision: 0, id: 'protein-0', direction: 'sideways' },
     { command: 'drop', revision: 0 },
   ])('rejects an invalid menu change %j before writing', async (body) => {
     const menu = new MemoryMenu();
@@ -648,49 +653,49 @@ describe('tailnet menu admin', () => {
       body.choices.find((c: { id: string }) => c.id === 'added-1'),
     ).toEqual({
       id: 'added-1',
-      category: 'flavor',
+      category: 'protein',
       position: 4,
       data: {
-        category: 'flavor',
-        displayName: 'Mint Chip',
-        description: 'Cool and green.',
+        category: 'protein',
+        displayName: 'Al Pastor',
+        description: 'Spit-roasted pork.',
       },
     });
     expect(log).toHaveBeenCalledWith(
-      `Menu add of “Mint Chip” (flavor) from tailnet by ${phone}.`,
+      `Menu add of “Al Pastor” (protein) from tailnet by ${phone}.`,
     );
     const again = await postMenu(add({ requestId, revision: 1 }));
     expect(again.status).toBe(409);
     expect(JSON.parse(again.body).error).toContain('wasn’t repeated');
-    expect((await (menu as MemoryMenu).load()).flavor).toHaveLength(5);
+    expect((await (menu as MemoryMenu).load()).protein).toHaveLength(5);
   });
 
   it('refuses a stale revision and a refused change without writing', async () => {
     const { postMenu, menu } = await admin();
     expect((await postMenu(add())).status).toBe(200);
-    const stale = await postMenu(add({ displayName: 'Pistachio' }));
+    const stale = await postMenu(add({ displayName: 'Carnitas' }));
     expect(stale.status).toBe(409);
     expect(JSON.parse(stale.body).error).toContain('changed on another device');
     const duplicate = await postMenu(
-      add({ revision: 1, displayName: 'mint chip' }),
+      add({ revision: 1, displayName: 'al pastor' }),
     );
     expect(duplicate.status).toBe(409);
-    expect(JSON.parse(duplicate.body).error).toContain('already a flavor');
+    expect(JSON.parse(duplicate.body).error).toContain('already a protein');
     expect((await (menu as MemoryMenu).load()).revision).toBe(1);
   });
 
-  it('refuses removing the last container', async () => {
+  it('refuses removing the last protein', async () => {
     const menu = new MemoryMenu();
-    menu.set({ flavor: ['Vanilla'], container: ['Cup'] });
+    menu.set({ protein: ['Asada'], side: [] });
     const { postMenu } = await admin(undefined, undefined, menu);
     const reply = await postMenu({
       command: 'remove',
       revision: 1,
-      id: 'container-0',
+      id: 'protein-0',
     });
     expect(reply.status).toBe(409);
     expect(JSON.parse(reply.body).error).toBe(
-      'Keep at least one container so orders can be built. Nothing changed.',
+      'Keep at least one protein so orders can be built. Nothing changed.',
     );
   });
 
@@ -703,14 +708,14 @@ describe('tailnet menu admin', () => {
     const reply = await postMenu({
       command: 'move',
       revision: 0,
-      id: 'flavor-1',
+      id: 'protein-1',
       direction: 'up',
     });
     expect(reply.status).toBe(503);
     expect(JSON.parse(reply.body).error).toContain('Nothing was retried');
     expect(change).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith(
-      `Menu move of flavor-1 up from tailnet by ${phone} was not confirmed.`,
+      `Menu move of protein-1 up from tailnet by ${phone} was not confirmed.`,
     );
   });
 
@@ -726,7 +731,7 @@ describe('tailnet menu admin', () => {
     const { postMenu } = await admin(undefined, undefined, menu);
     const first = postMenu(add());
     await vi.waitFor(() => expect(menu.change).toHaveBeenCalledTimes(1));
-    const second = await postMenu(add({ displayName: 'Pistachio' }));
+    const second = await postMenu(add({ displayName: 'Carnitas' }));
     expect(second.status).toBe(409);
     expect(JSON.parse(second.body).error).toContain('still running');
     release();

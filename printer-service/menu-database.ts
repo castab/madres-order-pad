@@ -18,11 +18,7 @@ export interface MenuStore extends MenuSource {
   change(change: MenuChange, revision: number): Promise<Menu>;
 }
 
-const allChoices = (menu: Menu) => [
-  ...menu.flavor,
-  ...menu.container,
-  ...menu.topping,
-];
+const allChoices = (menu: Menu) => [...menu.protein, ...menu.side];
 
 async function revisionIn(tx: Prisma.TransactionClient): Promise<number> {
   const row = await tx.station.findUnique({
@@ -40,7 +36,7 @@ export async function readMenu(tx: Prisma.TransactionClient): Promise<Menu> {
   return parseMenu({ revision: await revisionIn(tx), choices });
 }
 
-/** The `fionas_choices` table; changes serialize on one lock and bump the revision. */
+/** The `madres_choices` table; changes serialize on one lock and bump the revision. */
 export class PostgresMenu implements MenuStore {
   constructor(
     private database: PrismaClient,

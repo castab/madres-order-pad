@@ -54,8 +54,8 @@ export const authPosts = new Set([...publicAuthPosts, '/api/auth/logout']);
 export const secret = () => randomBytes(32).toString('hex');
 export const digest = (value: string) =>
   createHash('sha256').update(value).digest('hex');
-export const sessionCookie = '__Host-order-pad-session';
-export const browserCookie = '__Host-order-pad-browser';
+export const sessionCookie = '__Host-madres-session';
+export const browserCookie = '__Host-madres-browser';
 /** Cookie lifetime only; revoking the session's code also ends it. */
 export const sessionSeconds = SESSION_HOURS * 60 * 60;
 export function opaque(value: unknown): value is string {

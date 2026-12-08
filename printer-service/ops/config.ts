@@ -68,7 +68,7 @@ export function parseUpdaterConfig(text: string): UpdaterConfig {
   const env = parseEnv(text);
   for (const key of Object.keys(env))
     if (!keys.has(key)) throw new Error(`Unknown updater setting ${key}.`);
-  const repo = env.REPO ?? 'castab/event-order-pad';
+  const repo = env.REPO ?? 'castab/madres-order-pad';
   if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo))
     throw new Error('REPO must look like owner/name.');
   const timeZone = env.TIME_ZONE ?? '';

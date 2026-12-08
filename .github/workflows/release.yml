@@ -48,13 +48,13 @@ jobs:
       postgres:
         image: postgres:18
         env:
-          POSTGRES_USER: order_pad
-          POSTGRES_PASSWORD: order_pad
-          POSTGRES_DB: order_pad
+          POSTGRES_USER: madres_order_pad
+          POSTGRES_PASSWORD: madres_order_pad
+          POSTGRES_DB: madres_order_pad
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U order_pad -d order_pad"
+          --health-cmd "pg_isready -h 127.0.0.1 -U madres_order_pad -d madres_order_pad"
           --health-interval 2s --health-timeout 2s --health-retries 30
     env:
       TAG: ${{ github.ref_name }}
@@ -73,20 +73,20 @@ jobs:
       - run: sudo apt-get install -y -qq fonts-dejavu-core
       - name: Smoke-test the package against a fresh database
         env:
-          DATABASE_URL: postgresql://order_pad:order_pad@127.0.0.1:5432/order_pad
+          DATABASE_URL: postgresql://madres_order_pad:madres_order_pad@127.0.0.1:5432/madres_order_pad
         run: >-
-          node scripts/smoke-release.mjs "dist/order-pad-$TAG-linux-x64.tar.gz"
+          node scripts/smoke-release.mjs "dist/madres-order-pad-$TAG-linux-x64.tar.gz"
           /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
       - id: attest
         uses: actions/attest@v4
         with:
-          subject-path: dist/order-pad-${{ github.ref_name }}-linux-x64.tar.gz
+          subject-path: dist/madres-order-pad-${{ github.ref_name }}-linux-x64.tar.gz
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
-          name="order-pad-$TAG-linux-x64.tar.gz"
+          name="madres-order-pad-$TAG-linux-x64.tar.gz"
           cp "$BUNDLE" "dist/$name.sigstore.json"
           flags=(--verify-tag --generate-notes --title "$TAG")
           case "$TAG" in *-*) flags+=(--prerelease) ;; esac

@@ -2,23 +2,33 @@
   import { onMount, tick } from 'svelte';
   import { fetchTrackingEnabled } from '#lib/orders/features.js';
   import { formatTicket } from '#lib/tickets/format.js';
-  import { blankNameLabel, cleanCustomerName } from '#lib/tickets/ticket.js';
+  import { cleanCustomerName } from '#lib/tickets/ticket.js';
   import {
-    maxScoopsPerServing,
-    totalScoops,
-    sameServing,
+    maxPlates,
+    maxQuantity,
+    totalTacos,
+    draftTacos,
+    draftTacosByProtein,
     orderByMenu,
-    type Flavor,
-    cancelServing,
-    editServing,
-    removeServing as removeDraftServing,
+    cancelLine,
+    editLine,
+    editUnchanged,
+    removeLine as removeDraftLine,
+    commitLine,
+    addPlate as addDraftPlate,
+    selectPlate as selectDraftPlate,
+    removePlate as removeDraftPlate,
+    moveLine as moveDraftLine,
+    togglePlateSide,
     draftTicket,
-    commitServing,
-    hasPendingServing,
+    hasPendingLine,
     prepareDraftForPrint,
     type OrderDraft,
-    type ServingEditor,
+    type LineEditor,
+    type Plate,
   } from '#lib/tickets/order.js';
+  import { fetchTally } from '#lib/orders/tally-client.js';
+  import type { ProteinCount, Tally } from '#lib/orders/tally.js';
   import {
     menuNames,
     onMenu,
@@ -101,10 +111,8 @@
       !!draft &&
       !draft.submittedTicketId,
   );
-  const unfinished = $derived(!!draft && hasPendingServing(draft));
-  const editorComplete = $derived(
-    !!draft?.editor.flavors.length && !!draft?.editor.container,
-  );
+  const unfinished = $derived(!!draft && hasPendingLine(draft));
+  const editorComplete = $derived(!!draft?.editor.protein);
   const needsConfirmation = $derived(
     last?.result?.status === 'outcome-unknown',
   );
@@ -163,24 +171,38 @@
       ? formatTicket(viewState.ticket, last?.reprint ?? false)
       : [],
   );
-  const servingCount = $derived(prepared?.servings.length ?? 0);
-  const savedScoops = $derived(
-    draft?.servings.reduce((n, serving) => n + totalScoops(serving), 0) ?? 0,
+  const tacoCount = $derived(prepared ? totalTacos(prepared.plates) : 0);
+  const plates = $derived(draft?.plates ?? []);
+  const multiPlate = $derived(plates.length > 1);
+  const activePlate = $derived(draft?.plates[draft.activePlate]);
+  const lineCount = $derived(plates.reduce((n, p) => n + p.lines.length, 0));
+  const hasLines = $derived(lineCount > 0);
+  const orderTacos = $derived(draft ? draftTacos(draft) : 0);
+  const orderPlates = $derived(
+    plates.filter(
+      (plate, index) =>
+        plate.lines.length ||
+        (index === draft?.activePlate &&
+          draft.editing === undefined &&
+          !!draft.editor.protein),
+    ).length,
   );
 
-  const editing = $derived(draft?.editingIndex !== undefined);
-  const full = $derived(!editing && (draft?.servings.length ?? 0) >= 30);
-  const unchangedEdit = $derived(
-    !!draft &&
-      draft.editingIndex !== undefined &&
-      sameServing(draft.editor, draft.servings[draft.editingIndex]),
-  );
+  const editing = $derived(draft?.editing !== undefined);
+  const full = $derived(!editing && lineCount >= 30);
+  const unchangedEdit = $derived(!!draft && editUnchanged(draft));
   const canSave = $derived(
     editable && editorComplete && !full && !unchangedEdit,
   );
+  const canAddPlate = $derived(
+    editable &&
+      !editing &&
+      plates.length < maxPlates &&
+      (!!activePlate?.lines.length || !!draft?.editor.protein),
+  );
   const fallbackName = $derived(
-    draft?.submittedTicketId
-      ? blankNameLabel(draft.submittedTicketId)
+    draft?.submittedTicketId && draft.reference
+      ? `Order #${draft.reference}`
       : 'Assigned when printed',
   );
   const recoveryNeeded = $derived(
@@ -190,12 +212,12 @@
   );
   const problem = $derived(
     draft && !draft.submittedTicketId && !working
-      ? unfinished || draft.servings.length
-        ? printProblem || (full ? '30 servings is the most per order.' : '')
+      ? unfinished || hasLines
+        ? printProblem || (full ? '30 taco lines is the most per order.' : '')
         : ''
       : '',
   );
-  /** Current menu names, then any still selected in the editor that were taken off the menu. */
+  /** Current menu names, then any still selected that were taken off the menu. */
   function choices(category: ChoiceCategory, selected: readonly string[]) {
     if (!menu) return [];
     return [
@@ -205,26 +227,52 @@
         .map((name) => ({ name, offMenu: true })),
     ];
   }
-  const flavorChoices = $derived(
-    choices('flavor', draft?.editor.flavors.map((p) => p.flavor) ?? []),
+  const proteinChoices = $derived(
+    choices('protein', draft?.editor.protein ? [draft.editor.protein] : []),
   );
-  const containerChoices = $derived(
-    choices(
-      'container',
-      draft?.editor.container ? [draft.editor.container] : [],
-    ),
-  );
-  const toppingChoices = $derived(
-    choices('topping', draft?.editor.toppings ?? []),
-  );
+  const sideChoices = $derived(choices('side', activePlate?.sides ?? []));
   const menuMissing = (category: string) =>
     menu
       ? `No ${category} on the menu. Add some from the admin page.`
       : 'Loading the menu…';
   const plural = (n: number, word: string) =>
     `${n} ${word}${n === 1 ? '' : 's'}`;
-  const mixText = (s: ServingEditor) =>
-    s.flavors.map((p) => `${p.count} ${p.flavor}`).join(' + ');
+  const sidesText = (plate: Plate) => plate.sides.join(' + ') || 'No sides';
+
+  // Taco tally: totals first, the per-protein breakdown on request.
+  let today = $state<Tally>();
+  let tallyOpen = $state<'order' | 'today'>();
+  let tallyRequest = 0;
+  /** Menu order first, then names no longer on the menu, largest first. */
+  function inMenuOrder(counts: readonly ProteinCount[]) {
+    const names = menu ? menuNames(menu, 'protein') : [];
+    const rank = (name: string) => {
+      const index = names.indexOf(name);
+      return index < 0 ? names.length : index;
+    };
+    return [...counts].sort(
+      (a, b) => rank(a.protein) - rank(b.protein) || b.count - a.count,
+    );
+  }
+  const tallyCounts = $derived(
+    tallyOpen === 'today'
+      ? inMenuOrder(today?.byProtein ?? [])
+      : inMenuOrder(draft ? draftTacosByProtein(draft) : []),
+  );
+  /** The station tally never blocks ordering; a failed read just shows a dash. */
+  async function refreshTally() {
+    const request = ++tallyRequest;
+    try {
+      const next = await fetchTally();
+      if (request === tallyRequest) today = next;
+    } catch {
+      if (request === tallyRequest) today = undefined;
+    }
+  }
+  function toggleTally(which: 'order' | 'today') {
+    tallyOpen = tallyOpen === which ? undefined : which;
+    if (tallyOpen === 'today') void refreshTally();
+  }
 
   onMount(() => {
     const updateOnline = () => {
@@ -272,6 +320,10 @@
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('pageshow', onShow);
     void checkPrinter();
+    void refreshTally();
+    const tallyTimer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void refreshTally();
+    }, 10000);
     // A failed first read is retried by the connection check, which blocks when it fails too.
     void refreshMenu().catch(() => void connectionCheck?.());
     const checkCache = async () => {
@@ -295,6 +347,7 @@
       featuresController?.abort();
       clearTimeout(toastTimer);
       clearInterval(healthTimer);
+      clearInterval(tallyTimer);
       connectionCheck = undefined;
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('pageshow', onShow);
@@ -391,43 +444,37 @@
     if (request === menuRequest) menu = next;
   }
 
-  function changeEditor(editor: ServingEditor) {
-    if (draft)
-      changeDraft({
-        ...draft,
-        editor: menu ? orderByMenu(editor, menu) : editor,
-      });
+  function changeEditor(editor: LineEditor) {
+    if (draft) changeDraft({ ...draft, editor });
   }
 
-  function changeScoops(flavor: Flavor, amount: number) {
-    if (!draft || !editable) return;
-    const existing =
-      draft.editor.flavors.find((portion) => portion.flavor === flavor)
-        ?.count ?? 0;
-    const count = existing + amount;
-    if (count < 0 || totalScoops(draft.editor) + amount > maxScoopsPerServing)
-      return;
-    const selected = draft.editor.flavors.filter(
-      (portion) => portion.flavor !== flavor,
-    );
-    changeEditor({
-      ...draft.editor,
-      flavors: count ? [...selected, { flavor, count }] : selected,
-    });
-  }
-
-  function addServing() {
+  /** Every saved change keeps plates in menu order, as the ticket prints them. */
+  function applyChange(change: (draft: OrderDraft) => OrderDraft) {
     if (!draft || !editable) return;
     try {
-      changeDraft(commitServing(draft));
+      const next = change(draft);
+      changeDraft(menu ? orderByMenu(next, menu) : next);
     } catch (error) {
       formError = (error as Error).message;
     }
   }
 
-  function removeServing(index: number) {
+  function changeQuantity(amount: number) {
+    if (!draft || !editable) return;
+    const quantity = draft.editor.quantity + amount;
+    if (quantity < 1 || quantity > maxQuantity) return;
+    changeEditor({ ...draft.editor, quantity });
+  }
+
+  let confirmingPlate = $state<number>();
+  function removePlate(index: number) {
     if (!draft) return;
-    changeDraft(removeDraftServing(draft, index));
+    if (draft.plates[index].lines.length && confirmingPlate !== index) {
+      confirmingPlate = index;
+      return;
+    }
+    confirmingPlate = undefined;
+    applyChange((d) => removeDraftPlate(d, index));
   }
 
   async function print(reprint: boolean) {
@@ -437,6 +484,9 @@
       (reprint && !viewState.attempts.length)
     )
       return;
+    // A complete new line joins its plate in menu order, like every added line.
+    if (!reprint && draft && !draft.editing && draft.editor.protein)
+      applyChange(commitLine);
     const confirmed = outputConfirmed;
     outputConfirmed = false;
     formError = '';
@@ -458,6 +508,7 @@
       ) {
         if (completed.result.status === 'accepted') {
           previewTimestamp = new Date().toISOString();
+          void refreshTally();
           if (
             previousDraft !== viewState.draft &&
             !viewState.draft?.submittedTicketId
@@ -475,10 +526,11 @@
               ? completed.result.message
               : reprint
                 ? 'Marked REPRINT on the ticket'
-                : `${ticket.displayName} · ${plural(ticket.servings.length, 'serving')} · ${plural(
-                    ticket.servings.reduce((n, s) => n + totalScoops(s), 0),
-                    'scoop',
-                  )}`,
+                : `${ticket.customerName ? `${ticket.customerName} · ` : ''}${plural(totalTacos(ticket.plates), 'taco')}${
+                    ticket.plates.length > 1
+                      ? ` · ${plural(ticket.plates.length, 'plate')}`
+                      : ''
+                  }`,
             false,
             !reprint,
           );
@@ -528,7 +580,7 @@
   <title>Order Pad · Build an order</title>
   <meta
     name="description"
-    content="Build ice cream orders and print preparation tickets."
+    content="Build taco orders and print preparation tickets."
   />
 </svelte:head>
 
@@ -574,10 +626,10 @@
   <header class="builder-header">
     <img
       class="brand-logo"
-      src="/logo.svg"
-      alt="Fiona's Ice Cream"
-      width="83"
-      height="44"
+      src="/logo-white.png"
+      alt="Madres Taco Shop"
+      width="117"
+      height="40"
     />
     <div class="header-end">
       <div class="header-order">
@@ -596,6 +648,58 @@
       {#if expiresAt()}<AccessMenu expiresAt={expiresAt()!} />{/if}
     </div>
   </header>
+
+  <section class="tally-bar" aria-label="Taco tally">
+    <button
+      class="tally-total"
+      aria-expanded={tallyOpen === 'order'}
+      aria-controls="tally-breakdown"
+      onclick={() => toggleTally('order')}
+    >
+      <span class="tally-label">This order</span>
+      <span
+        class="tally-figure"
+        aria-live="polite"
+        aria-label="Tacos in this order"
+        ><strong class="tally-number">{orderTacos}</strong>
+        <span class="tally-unit"
+          >{orderTacos === 1 ? 'taco' : 'tacos'}{orderPlates > 1
+            ? ` · ${orderPlates} plates`
+            : ''}</span
+        ></span
+      >
+    </button>
+    <button
+      class="tally-total today"
+      aria-expanded={tallyOpen === 'today'}
+      aria-controls="tally-breakdown"
+      onclick={() => toggleTally('today')}
+    >
+      <span class="tally-label">Today</span>
+      <span class="tally-figure" aria-label="Tacos sent today"
+        ><strong class="tally-number">{today ? today.tacos : '—'}</strong>
+        <span class="tally-unit">sent</span></span
+      >
+    </button>
+    {#if tallyOpen}
+      <div
+        id="tally-breakdown"
+        class="tally-breakdown"
+        role="region"
+        aria-label={tallyOpen === 'order'
+          ? 'This order by protein'
+          : 'Today by protein'}
+      >
+        {#each tallyCounts as { protein, count } (protein)}<span
+            class="tally-chip"><strong>{count}</strong> {protein}</span
+          >{:else}<span class="tally-empty"
+            >{tallyOpen === 'today' && !today
+              ? 'Today’s tally is unavailable right now.'
+              : 'No tacos yet.'}</span
+          >{/each}
+      </div>
+    {/if}
+  </section>
 
   {#if toast}
     <div
@@ -717,8 +821,8 @@
         <div class="order-heading wide-only">
           <h2>This order</h2>
           <span
-            >{draft.servings.length
-              ? `${plural(draft.servings.length, 'serving')} · ${plural(savedScoops, 'scoop')}`
+            >{hasLines
+              ? `${plural(totalTacos(plates), 'taco')}${multiPlate ? ` · ${plural(plates.length, 'plate')}` : ''}`
               : 'Nothing saved yet'}</span
           >
         </div>
@@ -737,52 +841,118 @@
           <p id="name-hint">
             {draft.submittedTicketId
               ? `Left blank, the ticket says “${fallbackName}”`
-              : 'Left blank, a name is assigned when printed.'}
+              : 'Left blank, the ticket uses the order number.'}
           </p>
         </div>
-        {#if draft.servings.length && !draft.submittedTicketId}
+        {#if (hasLines || multiPlate) && !draft.submittedTicketId}
           <section class="saved-section" aria-labelledby="saved-title">
             <div class="section-label">
-              <h2 id="saved-title">Saved servings</h2>
-              <span>{draft.servings.length} of 30</span>
+              <h2 id="saved-title">Tacos on this order</h2>
+              <span>{lineCount} of 30 lines</span>
             </div>
-            <ol class="saved-servings" aria-label="Order servings">
-              {#each draft.servings as serving, index}
-                <li>
-                  <button
-                    class="saved-serving"
-                    class:editing={draft.editingIndex === index}
-                    aria-label={`Edit serving ${index + 1}`}
-                    aria-pressed={draft.editingIndex === index}
-                    disabled={!editable}
-                    onclick={() => changeDraft(editServing(draft!, index))}
-                  >
-                    <span class="serving-number">{index + 1}</span><span
-                      class="saved-copy"
-                      ><strong
-                        >{plural(totalScoops(serving), 'scoop')} · {serving.container}</strong
-                      ><span
-                        >{draft.editingIndex === index
-                          ? 'Editing now'
-                          : `${mixText(serving)} · ${serving.toppings.length ? plural(serving.toppings.length, 'topping') : 'No toppings'}`}</span
-                      ></span
+            {#each plates as plate, p (p)}
+              <div
+                class="plate-group"
+                class:active={multiPlate && p === draft.activePlate}
+              >
+                {#if multiPlate}
+                  <div class="plate-heading">
+                    <h3>Plate {p + 1}</h3>
+                    <span>{sidesText(plate)}</span>
+                    <button
+                      class="remove-line"
+                      aria-label={`Remove plate ${p + 1}`}
+                      disabled={!editable}
+                      onclick={() => removePlate(p)}
+                      >{@render icon('trash')}</button
                     >
-                  </button>
-                  <button
-                    class="remove-serving"
-                    aria-label={`Remove serving ${index + 1}`}
-                    disabled={!editable}
-                    onclick={() => removeServing(index)}
-                    >{@render icon('trash')}</button
-                  >
-                </li>
-              {/each}
-            </ol>
+                  </div>
+                  {#if confirmingPlate === p}
+                    <div class="plate-confirm" role="alert">
+                      <span
+                        >Remove plate {p + 1} and its {plural(
+                          totalTacos([plate]),
+                          'taco',
+                        )}?</span
+                      >
+                      <button
+                        class="ghost"
+                        onclick={() => (confirmingPlate = undefined)}
+                        >Keep</button
+                      ><button
+                        class="secondary danger"
+                        onclick={() => removePlate(p)}>Remove plate</button
+                      >
+                    </div>
+                  {/if}
+                {:else}
+                  <p class="plate-sides">Sides: {sidesText(plate)}</p>
+                {/if}
+                <ol
+                  class="saved-lines"
+                  aria-label={multiPlate
+                    ? `Plate ${p + 1} tacos`
+                    : 'Order tacos'}
+                >
+                  {#each plate.lines as line, l (line.protein)}
+                    {@const isEditing =
+                      draft.editing?.plate === p && draft.editing.line === l}
+                    {@const where = multiPlate ? ` on plate ${p + 1}` : ''}
+                    <li>
+                      <button
+                        class="saved-line"
+                        class:editing={isEditing}
+                        aria-label={`Edit ${line.quantity} ${line.protein}${where}`}
+                        aria-pressed={isEditing}
+                        disabled={!editable}
+                        onclick={() => applyChange((d) => editLine(d, p, l))}
+                      >
+                        <span class="line-count">{line.quantity}</span><span
+                          class="saved-copy"
+                          ><strong>{line.protein}</strong><span
+                            >{isEditing
+                              ? 'Editing now'
+                              : plural(line.quantity, 'taco')}</span
+                          ></span
+                        >
+                      </button>
+                      {#if multiPlate}
+                        <select
+                          class="move-line"
+                          aria-label={`Move ${line.protein}${where} to another plate`}
+                          disabled={!editable || editing}
+                          onchange={(event) => {
+                            const to = Number(event.currentTarget.value);
+                            event.currentTarget.value = '';
+                            applyChange((d) => moveDraftLine(d, p, l, to));
+                          }}
+                        >
+                          <option value="">Move…</option>
+                          {#each plates as _, t (t)}{#if t !== p}<option
+                                value={t}>Plate {t + 1}</option
+                              >{/if}{/each}
+                        </select>
+                      {/if}
+                      <button
+                        class="remove-line"
+                        aria-label={`Remove ${line.protein}${where}`}
+                        disabled={!editable}
+                        onclick={() =>
+                          applyChange((d) => removeDraftLine(d, p, l))}
+                        >{@render icon('trash')}</button
+                      >
+                    </li>
+                  {:else}
+                    <li class="plate-empty">No tacos on this plate yet</li>
+                  {/each}
+                </ol>
+              </div>
+            {/each}
           </section>
         {/if}
-        {#if !draft.servings.length && !draft.submittedTicketId}
+        {#if !hasLines && !multiPlate && !draft.submittedTicketId}
           <p class="empty-order wide-only">
-            Servings you add show up here. For a one-serving order, just press
+            Tacos you add show up here. For a single kind of taco, just press
             Print order.
           </p>
         {/if}
@@ -791,138 +961,119 @@
     <div class="editor-pane">
       <div class="editor-inner">
         {#if draft}
-          <section class="serving-card" aria-labelledby="serving-title">
+          <section class="taco-card" aria-labelledby="taco-title">
             {#if !draft.submittedTicketId}
-              <div class="serving-heading">
-                <h1 id="serving-title">
-                  Serving {(draft.editingIndex ?? draft.servings.length) + 1}
+              <div class="plate-strip" role="group" aria-label="Plates">
+                {#if multiPlate}{#each plates as plate, p (p)}<button
+                      class="plate-tab"
+                      aria-pressed={p === draft.activePlate}
+                      disabled={!editable || editing}
+                      onclick={() => applyChange((d) => selectDraftPlate(d, p))}
+                      >Plate {p + 1} · {totalTacos([plate])}</button
+                    >{/each}{/if}
+                <button
+                  class="plate-add"
+                  disabled={!canAddPlate}
+                  onclick={() => applyChange(addDraftPlate)}>+ New plate</button
+                >
+              </div>
+              <fieldset disabled={!editable}>
+                <legend
+                  >{multiPlate
+                    ? `Sides for plate ${draft.activePlate + 1}`
+                    : 'Sides'}
+                  <span>Optional · whole plate</span></legend
+                >
+                <div class="side-grid">
+                  {#each sideChoices as { name: side, offMenu } (side)}{@const selected =
+                      !!activePlate?.sides.includes(side)}<button
+                      class="toggle side"
+                      aria-pressed={selected}
+                      onclick={() =>
+                        applyChange((d) =>
+                          togglePlateSide(d, d.activePlate, side),
+                        )}
+                      ><span aria-hidden="true">{selected ? '✓' : '+'}</span
+                      >{side}{#if offMenu}<span class="off-menu"
+                          >{' · off menu'}</span
+                        >{/if}</button
+                    >{:else}{#if !menu}<p class="no-choices">
+                        {menuMissing('sides')}
+                      </p>{/if}{/each}
+                </div>
+              </fieldset>
+              <div class="taco-heading">
+                <h1 id="taco-title">
+                  {editing
+                    ? 'Edit tacos'
+                    : multiPlate
+                      ? `Add tacos to plate ${draft.activePlate + 1}`
+                      : 'Add tacos'}
                 </h1>
                 {#if editing}<span class="badge">Editing</span>{/if}
               </div>
               <fieldset disabled={!editable}>
-                <legend class="sr-only">Flavors</legend>
-                <div class="section-label">
-                  <h2>Flavors</h2>
-                  <div class="scoop-meter">
-                    <span class="meter-dots" aria-hidden="true"
-                      >{#each [0, 1, 2, 3, 4] as n}<span
-                          class:filled={n < totalScoops(draft.editor)}
-                        ></span>{/each}</span
-                    ><span aria-live="polite" aria-label="Total scoops"
-                      >{totalScoops(draft.editor)} / 5 scoops</span
-                    >
-                  </div>
-                </div>
-                <div class="flavor-rows">
-                  {#each flavorChoices as { name: flavor, offMenu } (flavor)}
-                    {@const count =
-                      draft.editor.flavors.find((p) => p.flavor === flavor)
-                        ?.count ?? 0}
-                    <div class="flavor-row">
-                      <span
-                        >{flavor}{#if offMenu}<span class="off-menu"
-                            >{' · off menu'}</span
-                          >{/if}</span
-                      >
-                      <div
-                        class="flavor-counter"
-                        role="group"
-                        aria-label={`${flavor} scoops`}
-                      >
-                        <button
-                          class="scoop-button minus"
-                          aria-label={`Remove a ${flavor} scoop`}
-                          disabled={!editable || count === 0}
-                          onclick={() => changeScoops(flavor, -1)}>−</button
-                        >
-                        <span
-                          class="scoop-count"
-                          class:zero={count === 0}
-                          aria-label={`${flavor} scoop count`}>{count}</span
-                        >
-                        <button
-                          class="scoop-button plus"
-                          aria-label={`Add a ${flavor} scoop`}
-                          disabled={!editable ||
-                            offMenu ||
-                            totalScoops(draft.editor) >= maxScoopsPerServing}
-                          onclick={() => changeScoops(flavor, 1)}>+</button
-                        >
-                      </div>
-                    </div>
-                  {:else}
-                    <p class="no-choices">{menuMissing('flavors')}</p>
-                  {/each}
-                </div>
-                {#if totalScoops(draft.editor) >= maxScoopsPerServing}<p
-                    class="scoop-limit"
-                  >
-                    5 scoops is the most per serving. Remove one to change the
-                    mix.
-                  </p>{/if}
-              </fieldset>
-              <fieldset disabled={!editable}>
-                <legend>Container</legend>
-                <div class="container-grid">
-                  {#each containerChoices as { name: container, offMenu } (container)}<button
-                      class="toggle"
-                      aria-pressed={draft.editor.container === container}
+                <legend>Protein</legend>
+                <div class="protein-grid">
+                  {#each proteinChoices as { name: protein, offMenu } (protein)}<button
+                      class="toggle protein"
+                      aria-pressed={draft.editor.protein === protein}
                       onclick={() =>
-                        changeEditor({ ...draft!.editor, container })}
-                      >{container}{#if offMenu}<span class="off-menu"
+                        changeEditor({ ...draft!.editor, protein })}
+                      >{protein}{#if offMenu}<span class="off-menu"
                           >{' · off menu'}</span
                         >{/if}</button
                     >{:else}<p class="no-choices">
-                      {menuMissing('containers')}
+                      {menuMissing('proteins')}
                     </p>{/each}
                 </div>
               </fieldset>
               <fieldset disabled={!editable}>
-                <legend>Toppings <span>Optional</span></legend>
-                <div class="topping-grid">
-                  {#each toppingChoices as { name: topping, offMenu } (topping)}{@const selected =
-                      draft.editor.toppings.includes(topping)}<button
-                      class="toggle topping"
-                      aria-pressed={selected}
-                      onclick={() =>
-                        changeEditor({
-                          ...draft!.editor,
-                          toppings: selected
-                            ? draft!.editor.toppings.filter(
-                                (t) => t !== topping,
-                              )
-                            : [...draft!.editor.toppings, topping],
-                        })}
-                      ><span aria-hidden="true">{selected ? '✓' : '+'}</span
-                      >{topping}{#if offMenu}<span class="off-menu"
-                          >{' · off menu'}</span
-                        >{/if}</button
-                    >{:else}{#if !menu}<p class="no-choices">
-                        {menuMissing('toppings')}
-                      </p>{/if}{/each}
+                <legend>How many</legend>
+                <div
+                  class="quantity-row"
+                  role="group"
+                  aria-label="Taco quantity"
+                >
+                  <button
+                    class="step-button minus"
+                    aria-label="One fewer taco"
+                    disabled={!editable || draft.editor.quantity <= 1}
+                    onclick={() => changeQuantity(-1)}>−</button
+                  >
+                  <span class="quantity-count" aria-label="Quantity"
+                    >{draft.editor.quantity}</span
+                  >
+                  <button
+                    class="step-button plus"
+                    aria-label="One more taco"
+                    disabled={!editable || draft.editor.quantity >= maxQuantity}
+                    onclick={() => changeQuantity(1)}>+</button
+                  >
                 </div>
               </fieldset>
             {:else}
-              <h1 id="serving-title">Submitted order</h1>
-              <ol class="submitted-servings" aria-label="Submitted servings">
-                {#each draft.servings as serving, index}<li>
+              <h1 id="taco-title">Submitted order</h1>
+              <ol class="submitted-plates" aria-label="Submitted plates">
+                {#each draft.plates as plate, index (index)}<li>
                     <strong
-                      >Serving {index + 1} · {plural(
-                        totalScoops(serving),
-                        'scoop',
-                      )} ·
-                      {serving.container}</strong
+                      >{draft.plates.length > 1
+                        ? `Plate ${index + 1} · `
+                        : ''}{plural(totalTacos([plate]), 'taco')} · {sidesText(
+                        plate,
+                      )}</strong
                     >
                     <p>
-                      {mixText(serving)} · {serving.toppings.join(', ') ||
-                        'No toppings'}
+                      {plate.lines
+                        .map((line) => `${line.quantity} ${line.protein}`)
+                        .join(' + ')}
                     </p>
                   </li>{/each}
               </ol>
             {/if}
           </section>
-        {:else}<section class="serving-card">
-            <h1>Your serving</h1>
+        {:else}<section class="taco-card">
+            <h1>Your tacos</h1>
             <p>
               {viewState.phase === 'blocked'
                 ? 'Your order returns when the database reconnects.'
@@ -941,7 +1092,7 @@
           >
           <div id="order-tools-panel" hidden={!toolsOpen}>
             {#if trackingEnabled}<a class="queue-link" href="/queue/"
-                >Now Scooping</a
+                >On the Grill</a
               >{/if}
 
             <section aria-labelledby="usb-title" class="tools-card">
@@ -1084,7 +1235,8 @@
                   viewState.phase !== 'ready' ||
                   (needsConfirmation && !outputConfirmed) ||
                   (!draft.submittedTicketId &&
-                    !draft.servings.length &&
+                    !hasLines &&
+                    !multiPlate &&
                     !unfinished &&
                     !draft.name)}>New order</button
               >{/if}
@@ -1100,14 +1252,16 @@
       </p>{:else if problem}<p class="problem" role="status" id="print-help">
         {problem}
       </p>{/if}
-    <div class="serving-actions">
+    <div class="line-actions">
       <button
         class="ghost"
-        onclick={() => draft && changeDraft(cancelServing(draft))}
+        onclick={() => draft && changeDraft(cancelLine(draft))}
         disabled={!editable || !unfinished}
-        >{editing ? 'Cancel edit' : 'Cancel serving'}</button
-      ><button class="secondary" onclick={addServing} disabled={!canSave}
-        >{editing ? 'Save serving' : 'Add serving'}</button
+        >{editing ? 'Cancel edit' : 'Clear'}</button
+      ><button
+        class="secondary"
+        onclick={() => applyChange(commitLine)}
+        disabled={!canSave}>{editing ? 'Save line' : 'Add tacos'}</button
       >
     </div>
     <button
@@ -1117,8 +1271,8 @@
       disabled={!canSend || !editable || !prepared}
       >{working
         ? 'Submitting…'
-        : servingCount > 1
-          ? `Print order · ${servingCount} servings`
+        : tacoCount
+          ? `Print order · ${plural(tacoCount, 'taco')}`
           : 'Print order'}</button
     >
   </footer>
@@ -1128,11 +1282,85 @@
   .builder-app {
     max-width: none;
     display: grid;
-    grid-template-areas: 'header' 'content' 'actions';
-    grid-template-rows: 60px minmax(0, 1fr) auto;
+    grid-template-areas: 'header' 'tally' 'content' 'actions';
+    grid-template-rows: 60px auto minmax(0, 1fr) auto;
   }
   .builder-header {
     grid-area: header;
+  }
+  .tally-bar {
+    grid-area: tally;
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px 16px;
+    background: var(--surface-page);
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .tally-total {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-height: 64px;
+    padding: 8px 14px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-card);
+    background: var(--surface-card);
+    color: var(--text-heading);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    box-shadow: var(--shadow-sm);
+  }
+  .tally-total[aria-expanded='true'] {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 2px var(--brand);
+  }
+  .tally-total.today {
+    background: var(--surface-accent);
+  }
+  .tally-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+  .tally-figure {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .tally-number {
+    font-size: 30px;
+    line-height: 1.05;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .tally-unit {
+    font-size: 14px;
+    color: var(--text-muted);
+  }
+  .tally-breakdown {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .tally-chip,
+  .tally-empty {
+    padding: 6px 12px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-card);
+    border: 1px solid var(--border-soft);
+    font-size: 14px;
+  }
+  .tally-chip strong {
+    font-variant-numeric: tabular-nums;
   }
   .builder-content {
     grid-area: content;
@@ -1189,21 +1417,22 @@
     margin: 0;
     padding: 20px 16px;
     border-radius: var(--radius-card);
-    border: 1.5px dashed var(--paper-300);
+    border: 1.5px dashed var(--border-strong);
     text-align: center;
     font-size: 14px;
     line-height: 1.55;
     color: var(--text-muted);
   }
-  .flavor-rows {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
   @media (min-width: 760px) {
     .builder-app {
-      grid-template-areas: 'header header' 'editor order' 'editor actions';
+      grid-template-areas: 'header header' 'tally tally' 'editor order' 'editor actions';
       grid-template-columns: minmax(0, 1fr) clamp(340px, 32vw, 400px);
-      grid-template-rows: 60px minmax(0, 1fr) auto;
+      grid-template-rows: 60px auto minmax(0, 1fr) auto;
+    }
+    .tally-bar {
+      position: static;
+      grid-template-columns: repeat(2, minmax(0, 220px));
+      padding: 10px 28px;
     }
     .builder-content {
       display: contents;
@@ -1219,7 +1448,7 @@
       overflow-y: auto;
       padding: 20px 20px 16px;
       border-left: 1px solid var(--border-soft);
-      background: var(--cream-200);
+      background: var(--surface-sunken);
       scroll-padding-top: 20px;
     }
     .builder-actions {
@@ -1243,11 +1472,8 @@
     .editor-pane {
       padding: 28px 40px 40px;
     }
-    .flavor-rows {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .topping-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+    .protein-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
     }
   }
 </style>

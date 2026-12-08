@@ -135,11 +135,8 @@ test('native SSE pushes printed orders to two queues; reprints never duplicate o
     second.getByRole('heading', { name: 'All caught up', exact: true }),
   ).toBeVisible();
   await expect.poll(service.activeStreams).toBe(2);
-  await page
-    .getByRole('button', { name: 'Add a Vanilla scoop', exact: true })
-    .click();
-  await page.getByRole('button', { name: 'Cup', exact: true }).click();
-  await page.getByRole('button', { name: 'Print order', exact: true }).click();
+  await page.getByRole('button', { name: 'Asada', exact: true }).click();
+  await page.getByRole('button', { name: /^Print order/ }).click();
   await expect(queue.getByRole('article')).toHaveCount(1);
   await expect(second.getByRole('article')).toHaveCount(1);
   await page
@@ -232,13 +229,10 @@ test('tracking off hides the queue while capturing orders; re-enable shows their
   await expect(queue.getByRole('article')).toHaveCount(0);
   await page.getByRole('button', { name: 'Order tools', exact: true }).click();
   await expect(
-    page.getByRole('link', { name: 'Now Scooping', exact: true }),
+    page.getByRole('link', { name: 'On the Grill', exact: true }),
   ).toHaveCount(0);
-  await page
-    .getByRole('button', { name: 'Add a Vanilla scoop', exact: true })
-    .click();
-  await page.getByRole('button', { name: 'Cup', exact: true }).click();
-  await page.getByRole('button', { name: 'Print order', exact: true }).click();
+  await page.getByRole('button', { name: 'Asada', exact: true }).click();
+  await page.getByRole('button', { name: /^Print order/ }).click();
   await expect(page.getByLabel('Print notification')).toContainText(
     '#0001 sent',
   );
@@ -266,7 +260,7 @@ test('tracking off hides the queue while capturing orders; re-enable shows their
   await queue.reload();
   await page.getByRole('button', { name: 'Order tools', exact: true }).click();
   await expect(
-    page.getByRole('link', { name: 'Now Scooping', exact: true }),
+    page.getByRole('link', { name: 'On the Grill', exact: true }),
   ).toBeVisible();
   await expect(
     queue.getByRole('button', { name: 'Undo done for #0043', exact: true }),
@@ -279,11 +273,8 @@ test('tracking off hides the queue while capturing orders; re-enable shows their
     'Reprint of #0001 sent',
   );
   await expect(queue.getByRole('article')).toHaveCount(1);
-  await page
-    .getByRole('button', { name: 'Add a Vanilla scoop', exact: true })
-    .click();
-  await page.getByRole('button', { name: 'Cup', exact: true }).click();
-  await page.getByRole('button', { name: 'Print order', exact: true }).click();
+  await page.getByRole('button', { name: 'Asada', exact: true }).click();
+  await page.getByRole('button', { name: /^Print order/ }).click();
   await expect(queue.getByRole('article')).toHaveCount(2);
   await expect(
     queue.getByRole('article').filter({ hasText: '#0002' }),
@@ -308,7 +299,7 @@ test('open browsers stop their stream after tracking is disabled while publicati
   await expect.poll(service.activeStreams).toBe(1);
   await page.getByRole('button', { name: 'Order tools', exact: true }).click();
   await expect(
-    page.getByRole('link', { name: 'Now Scooping', exact: true }),
+    page.getByRole('link', { name: 'On the Grill', exact: true }),
   ).toBeVisible();
   await service.restart(false);
   await page
@@ -318,7 +309,7 @@ test('open browsers stop their stream after tracking is disabled while publicati
     queue.getByRole('heading', { name: 'Order tracking is turned off' }),
   ).toBeVisible({ timeout: 10000 });
   await expect(
-    page.getByRole('link', { name: 'Now Scooping', exact: true }),
+    page.getByRole('link', { name: 'On the Grill', exact: true }),
   ).toHaveCount(0, { timeout: 10000 });
   await expect.poll(service.activeStreams).toBe(0);
   const queueRequests: string[] = [];
@@ -348,11 +339,8 @@ test('a lost database commit reply reconnects the live queue without duplicating
   ).toBeVisible();
   await expect.poll(service.activeStreams).toBe(1);
   service.loseNextCommitReply();
-  await page
-    .getByRole('button', { name: 'Add a Vanilla scoop', exact: true })
-    .click();
-  await page.getByRole('button', { name: 'Cup', exact: true }).click();
-  await page.getByRole('button', { name: 'Print order', exact: true }).click();
+  await page.getByRole('button', { name: 'Asada', exact: true }).click();
+  await page.getByRole('button', { name: /^Print order/ }).click();
   await expect(page.getByLabel('Print recovery')).toContainText(
     'Could not save print intent. No job was sent by this browser.',
   );

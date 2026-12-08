@@ -1,4 +1,4 @@
-import type { OrderTicket } from './ticket';
+import { tacosByProtein, totalTacos, type OrderTicket } from './ticket';
 
 export const maxTicketLines = 240;
 export const maxReceiptHeightMm = 2000;
@@ -44,9 +44,17 @@ export function wrapText(value: string, columns: number): string[] {
   if (line) lines.push(line);
   return lines;
 }
-const scoops = (s: OrderTicket['servings'][number]) =>
-  s.flavors.reduce((n, p) => n + p.count, 0);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 'S'}`;
+const tacos = (n: number) => plural(n, 'TACO');
+/** "3 ASADA · 1 CHORIZO": the grill's per-protein count for the whole order. */
+const breakdown = (ticket: OrderTicket, separator: string) =>
+  tacosByProtein(ticket.plates)
+    .map(({ protein, count }) => `${count} ${protein.toUpperCase()}`)
+    .join(separator);
+const totals = (ticket: OrderTicket) =>
+  ticket.plates.length > 1
+    ? `${tacos(totalTacos(ticket.plates))} | ${plural(ticket.plates.length, 'PLATE')}`
+    : tacos(totalTacos(ticket.plates));
 
 /** Printer-neutral ASCII layout. Times are in the station's local timezone. */
 export function formatTicket(
@@ -89,36 +97,32 @@ export function formatTicket(
     add(date);
   }
   add(`ORDER #${ticket.reference}`, 'reference');
-  add(ticket.displayName.toUpperCase(), 'name');
-  add(
-    `${plural(ticket.servings.length, 'SERVING')} | ${plural(
-      ticket.servings.reduce((n, s) => n + scoops(s), 0),
-      'SCOOP',
-    )}`,
-  );
+  // A blank-name order is named after its number, which is already printed.
+  if (ticket.customerName) add(ticket.displayName.toUpperCase(), 'name');
+  add(totals(ticket));
+  add(breakdown(ticket, ', '));
   rule('=');
-  ticket.servings.forEach((serving, i) => {
-    add(`SERVING ${i + 1} OF ${ticket.servings.length}`);
+  const multi = ticket.plates.length > 1;
+  ticket.plates.forEach((plate, i) => {
+    if (multi)
+      add(
+        `PLATE ${i + 1} OF ${ticket.plates.length} - ${tacos(totalTacos([plate]))}`,
+      );
     add(
-      `${plural(scoops(serving), 'SCOOP')} - ${serving.container.toUpperCase()}`,
+      `SIDES: ${plate.sides.join(', ') || 'No sides'}`,
       'body',
-      '    ',
+      multi ? '    ' : '',
     );
-    serving.flavors.forEach((p) =>
-      add(`${p.count} x ${p.flavor}`, 'body', '    '),
+    plate.lines.forEach((line) =>
+      add(`${line.quantity} x ${line.protein}`, 'body', multi ? '    ' : ''),
     );
-    add(
-      `TOPPINGS: ${serving.toppings.join(', ') || 'No toppings'}`,
-      'body',
-      '    ',
-    );
-    rule(i === ticket.servings.length - 1 ? '=' : '-');
+    rule(i === ticket.plates.length - 1 ? '=' : '-');
   });
   add('END OF TICKET', 'end');
   add(`Ticket ID: ${ticket.id}`);
   if (lines.length > maxTicketLines)
     throw new Error(
-      'Ticket exceeds the 240-line length limit. Remove a serving before printing.',
+      'Ticket exceeds the 240-line length limit. Remove a taco line or plate before printing.',
     );
   return Object.freeze(lines.map((line) => Object.freeze(line)));
 }
@@ -232,74 +236,76 @@ export function prepTicketLayout(
   );
   text(`#${ticket.reference}`, 24, y, 528, referenceSize, 172);
   y += 172;
-  y += text(ticket.displayName.toUpperCase(), 24, y, 528, 54, 64);
+  if (ticket.customerName)
+    y += text(ticket.displayName.toUpperCase(), 24, y, 528, 54, 64);
   y += 18;
+  const multi = ticket.plates.length > 1;
   box(24, y, 528, 60);
-  box(288, y, 0, 60, false, 3);
-  text(plural(ticket.servings.length, 'SERVING'), 38, y + 12, 236, 26, 36);
-  text(
-    plural(
-      ticket.servings.reduce((n, s) => n + scoops(s), 0),
-      'SCOOP',
-    ),
-    302,
-    y + 12,
-    236,
-    26,
-    36,
-  );
-  y += 82;
+  if (multi) {
+    box(288, y, 0, 60, false, 3);
+    text(tacos(totalTacos(ticket.plates)), 38, y + 12, 236, 26, 36);
+    text(plural(ticket.plates.length, 'PLATE'), 302, y + 12, 236, 26, 36);
+  } else text(tacos(totalTacos(ticket.plates)), 38, y + 12, 500, 26, 36);
+  y += 72;
+  y += text(breakdown(ticket, ' · '), 24, y, 528, 24, 32);
+  y += 14;
   rule(y, 8);
   y += 28;
-  ticket.servings.forEach((serving, i) => {
-    text(
-      `SERVING ${i + 1} OF ${ticket.servings.length}`,
-      24,
-      y + 5,
-      528,
-      24,
-      32,
-    );
-    y += 54;
-    box(24, y, 60, 58, true, 0);
-    text(String(scoops(serving)), 24, y + 3, 60, 46, 52, 'center', true);
-    const container = `${scoops(serving) === 1 ? 'SCOOP' : 'SCOOPS'} · ${serving.container.toUpperCase()}`;
-    text(
-      container,
-      98,
-      y + 6,
-      454,
-      Math.min(44, 454 / (container.length * 0.65)),
-      50,
-    );
-    y += 72;
-    serving.flavors.forEach((portion) => {
-      text(`${portion.count} ×`, 28, y, 72, 36, 46);
-      y += text(portion.flavor, 110, y, 442, 36, 46);
-    });
-    y += 14;
-    rule(y, 2);
-    y += 12;
-    text('TOPPINGS', 24, y + 4, 150, 20, 32);
+  ticket.plates.forEach((plate, i) => {
+    if (multi) {
+      box(24, y, 528, 48, true, 0);
+      text(
+        `PLATE ${i + 1} OF ${ticket.plates.length} · ${tacos(totalTacos([plate]))}`,
+        24,
+        y + 7,
+        528,
+        26,
+        36,
+        'center',
+        true,
+      );
+      y += 64;
+    }
+    text('SIDES', 24, y + 4, 110, 20, 32);
     y += Math.max(
       40,
       text(
-        serving.toppings.join(', ') || 'No toppings',
-        188,
+        plate.sides.join(' + ').toUpperCase() || 'NO SIDES',
+        132,
         y,
-        364,
+        420,
         30,
         41,
         'left',
         false,
-        serving.toppings.length > 0,
+        plate.sides.length > 0,
       ),
     );
-    y += 24;
+    y += 10;
+    rule(y, 2);
+    y += 16;
+    plate.lines.forEach((line) => {
+      box(24, y, 72, 58, true, 0);
+      text(String(line.quantity), 24, y + 3, 72, 46, 52, 'center', true);
+      const protein = line.protein.toUpperCase();
+      y += Math.max(
+        58,
+        text(
+          protein,
+          110,
+          y + 4,
+          442,
+          Math.min(44, 442 / (Array.from(protein).length * 0.65)),
+          50,
+        ),
+      );
+      y += 14;
+    });
+    y += 10;
     rule(
       y,
-      i === ticket.servings.length - 1 ? 8 : 3,
-      i !== ticket.servings.length - 1,
+      i === ticket.plates.length - 1 ? 8 : 3,
+      i !== ticket.plates.length - 1,
     );
     y += 28;
   });
@@ -319,7 +325,7 @@ export function prepTicketLayout(
   const heightMm = Math.ceil(y / pixelsPerMm);
   if (heightMm > maxReceiptHeightMm)
     throw new Error(
-      'Ticket exceeds the 2000 mm receipt length limit. Remove a serving before printing.',
+      'Ticket exceeds the 2000 mm receipt length limit. Remove a taco line or plate before printing.',
     );
   return Object.freeze({
     nodes: Object.freeze(nodes.map((node) => Object.freeze(node))),

@@ -33,7 +33,7 @@ async function intent(id = 'ticket') {
   const draft = parseDraft({
     ...snapshot.draft,
     name: ticket.customerName ?? '',
-    servings: ticket.servings,
+    plates: ticket.plates,
   });
   snapshot = await station.mutate({
     revision: snapshot.revision,
@@ -279,11 +279,7 @@ it('runs the complete API client/session flow against Postgres and recovers thro
     session.updateDraft({
       ...session.state.draft!,
       name: 'Shared',
-      editor: {
-        flavors: [{ flavor: 'Vanilla', count: 1 }],
-        container: 'Cup',
-        toppings: [],
-      },
+      editor: { protein: 'Asada', quantity: 1 },
     });
     await session.submit(new LinuxCupsPrinter(send));
     expect(session.state.phase).toBe('ready');
@@ -309,13 +305,13 @@ it('runs the complete API client/session flow against Postgres and recovers thro
 it('isolates browser revisions and allocates unique numbers atomically across concurrent workspaces', async () => {
   const a = await station.load('browser-a');
   const b = await station.load('browser-b');
-  const servings = sampleTicket('sample', cutoff).servings;
+  const plates = sampleTicket('sample', cutoff).plates;
   const [readyA, readyB] = await Promise.all([
     station.mutate(
       {
         operation: 'saveDraft',
         revision: a.revision,
-        draft: { ...a.draft, name: 'Alice', servings },
+        draft: { ...a.draft, name: 'Alice', plates },
       },
       'browser-a',
     ),
@@ -323,7 +319,7 @@ it('isolates browser revisions and allocates unique numbers atomically across co
       {
         operation: 'saveDraft',
         revision: b.revision,
-        draft: { ...b.draft, name: 'Bob', servings },
+        draft: { ...b.draft, name: 'Bob', plates },
       },
       'browser-b',
     ),
@@ -490,36 +486,29 @@ it('atomically attaches legacy recovery state to only the first initializing bro
 it('refuses newly picked choices that left the menu but keeps and prints retired ones', async () => {
   const menu = new PostgresMenu(database);
   let snapshot = await station.load();
-  const strawberry = parseDraft({
+  const chorizo = parseDraft({
     ...snapshot.draft,
-    editor: {
-      flavors: [{ flavor: 'Strawberry', count: 1 }],
-      container: 'Cup',
-      toppings: [],
-    },
+    editor: { protein: 'Chorizo', quantity: 1 },
   });
   snapshot = await station.mutate({
     revision: snapshot.revision,
     operation: 'saveDraft',
-    draft: strawberry,
+    draft: chorizo,
   });
   const current = await menu.load();
-  for (const name of ['Strawberry', 'Gummy Bears'])
+  for (const name of ['Chorizo', 'Grilled peppers'])
     await menu.change(
       {
         command: 'remove',
-        id: [...current.flavor, ...current.topping].find(
+        id: [...current.protein, ...current.side].find(
           (c) => c.data.displayName === name,
         )!.id,
       },
       (await menu.load()).revision,
     );
   const more = parseDraft({
-    ...strawberry,
-    editor: {
-      ...strawberry.editor,
-      flavors: [{ flavor: 'Strawberry', count: 2 }],
-    },
+    ...chorizo,
+    editor: { protein: 'Chorizo', quantity: 2 },
   });
   snapshot = await station.mutate({
     revision: snapshot.revision,
@@ -530,7 +519,10 @@ it('refuses newly picked choices that left the menu but keeps and prints retired
     station.mutate({
       revision: snapshot.revision,
       operation: 'saveDraft',
-      draft: { ...more, editor: { ...more.editor, toppings: ['Gummy Bears'] } },
+      draft: {
+        ...more,
+        plates: [{ lines: [], sides: ['Grilled peppers'] }],
+      },
     }),
   ).rejects.toThrow(OffMenu);
   expect((await station.load()).draft).toEqual(more);
@@ -545,8 +537,8 @@ it('refuses newly picked choices that left the menu but keeps and prints retired
       mode: 'linux-cups',
     },
   });
-  expect(saved.saved?.ticket.servings[0].flavors).toEqual([
-    { flavor: 'Strawberry', count: 2 },
+  expect(saved.saved?.ticket.plates[0].lines).toEqual([
+    { protein: 'Chorizo', quantity: 2 },
   ]);
   expect((await station.load()).saved?.ticket).toEqual(saved.saved?.ticket);
 });

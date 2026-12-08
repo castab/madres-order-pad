@@ -1,5 +1,7 @@
 # Printing compatibility
 
+> **Inherited from Fiona's Order Pad.** This record describes the ice cream order pad that Madres Order Pad was forked from, on the same printer and station. It is kept as hardware evidence; it says nothing about Madres tickets, which have not been printed yet.
+
 Updated **2026-10-11**. The owner confirmed **TSP143IIIU / Galaxy S10e / Android 12**, reported working PassPRNT output and later a successful CUPS test receipt on **Mint 22.3 Cinnamon 64-bit**. These replace the specification's IV assumption. Detailed hardware acceptance is incomplete.
 
 > **Current route: Linux only.** Since the USB-only ordering UX (2026-10-11), the ordering interface prints exclusively through the Linux service. The Android PassPRNT route described below is **not selectable in the app**; its adapter (`src/lib/printing/adapters/passprnt.ts`) is kept for unit tests and as reference if the route is restored. Read this page for background and official Star sources, and [linux-printing.md](linux-printing.md) for the live setup.

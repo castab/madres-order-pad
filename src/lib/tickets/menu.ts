@@ -1,4 +1,4 @@
-export const CHOICE_CATEGORIES = ['flavor', 'container', 'topping'] as const;
+export const CHOICE_CATEGORIES = ['protein', 'side'] as const;
 export type ChoiceCategory = (typeof CHOICE_CATEGORIES)[number];
 export const maxChoiceName = 40;
 export const maxChoiceDescription = 200;
@@ -17,9 +17,8 @@ export interface MenuChoice {
 }
 export interface Menu {
   readonly revision: number;
-  readonly flavor: readonly MenuChoice[];
-  readonly container: readonly MenuChoice[];
-  readonly topping: readonly MenuChoice[];
+  readonly protein: readonly MenuChoice[];
+  readonly side: readonly MenuChoice[];
 }
 export type MenuChange =
   | {
@@ -45,14 +44,13 @@ const controls = /[\p{Cc}\u2028\u2029]/u;
 export const categoryLabels: Readonly<
   Record<ChoiceCategory, { one: string; many: string }>
 > = Object.freeze({
-  flavor: { one: 'flavor', many: 'Flavors' },
-  container: { one: 'container', many: 'Containers' },
-  topping: { one: 'topping', many: 'Toppings' },
+  protein: { one: 'protein', many: 'Proteins' },
+  side: { one: 'side', many: 'Sides' },
 });
 
 export function parseCategory(value: unknown): ChoiceCategory {
   if (!CHOICE_CATEGORIES.includes(value as ChoiceCategory))
-    throw new Error('Choose flavor, container or topping.');
+    throw new Error('Choose protein or side.');
   return value as ChoiceCategory;
 }
 
@@ -122,9 +120,8 @@ export function parseMenu(value: unknown): Menu {
   const raw = value as Record<string, unknown>;
   if (!Array.isArray(raw.choices)) throw new Error('Invalid menu.');
   const grouped: Record<ChoiceCategory, MenuChoice[]> = {
-    flavor: [],
-    container: [],
-    topping: [],
+    protein: [],
+    side: [],
   };
   const ids = new Set<string>();
   for (const entry of raw.choices as unknown[]) {
@@ -152,9 +149,8 @@ export function parseMenu(value: unknown): Menu {
     Object.freeze(list.sort((a, b) => a.position - b.position));
   return Object.freeze({
     revision: parseRevision(raw.revision),
-    flavor: sorted(grouped.flavor),
-    container: sorted(grouped.container),
-    topping: sorted(grouped.topping),
+    protein: sorted(grouped.protein),
+    side: sorted(grouped.side),
   });
 }
 
@@ -236,9 +232,8 @@ export function applyMenuChange(
   id: () => string,
 ): readonly MenuChoice[] {
   const lists: Record<ChoiceCategory, MenuChoice[]> = {
-    flavor: [...menu.flavor],
-    container: [...menu.container],
-    topping: [...menu.topping],
+    protein: [...menu.protein],
+    side: [...menu.side],
   };
   const find = (target: string) => {
     for (const category of CHOICE_CATEGORIES) {
@@ -295,7 +290,7 @@ export function applyMenuChange(
     }
     case 'remove': {
       const { category, index } = find(change.id);
-      if (category !== 'topping' && lists[category].length === 1)
+      if (category === 'protein' && lists[category].length === 1)
         throw new MenuRefused(
           `Keep at least one ${categoryLabels[category].one} so orders can be built. Nothing changed.`,
         );

@@ -30,7 +30,7 @@ import {
 const printMode = parsePrintMode(process.env.ORDER_PAD_PRINT_MODE);
 assertPrintPlatform(printMode);
 const origin = parseServiceOrigin(process.env.ORDER_PAD_ORIGIN, printMode);
-const port = Number(process.env.ORDER_PAD_PORT ?? '4174');
+const port = Number(process.env.ORDER_PAD_PORT ?? '4176');
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
   throw new Error('Invalid local port.');
 const adminConfig = parseAdminConfig(process.env, origin);

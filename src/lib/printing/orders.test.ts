@@ -17,15 +17,13 @@ function fixture() {
   );
   return { store, session };
 }
-const serving = {
-  flavors: [{ flavor: 'Vanilla' as const, count: 1 }],
-  container: 'Cup' as const,
-  toppings: [],
-};
+const plate = { lines: [{ protein: 'Asada', quantity: 1 }], sides: [] };
+const line = { protein: 'Asada', quantity: 1 };
 function configure(session: PrintSession, extra: Partial<OrderDraft> = {}) {
   session.updateDraft({
     ...session.state.draft!,
-    servings: [serving],
+    plates: [plate],
+    activePlate: 0,
     ...extra,
   });
 }
@@ -41,14 +39,7 @@ describe('successive orders and draft recovery', () => {
     session.updateDraft({
       ...session.state.draft!,
       name: 'Pat',
-      editor: {
-        ...emptyEditor(),
-        flavors: [
-          { flavor: 'Chocolate Chip', count: 2 },
-          { flavor: 'Strawberry', count: 1 },
-        ],
-        toppings: ['Gummy Bears'],
-      },
+      editor: { protein: 'Chorizo', quantity: 3 },
     });
     await vi.waitFor(async () =>
       expect((await store.loadDraft())?.name).toBe('Pat'),
@@ -56,18 +47,20 @@ describe('successive orders and draft recovery', () => {
     const reload = new PrintSession(store, () => {});
     await reload.initialize();
     expect(reload.state.draft).toEqual(session.state.draft);
-    expect(reload.state.draft?.editor.container).toBe('');
-    // Drafts keep the order chosen; the builder orders new picks by the menu.
-    expect(reload.state.draft?.editor.flavors).toEqual([
-      { flavor: 'Chocolate Chip', count: 2 },
-      { flavor: 'Strawberry', count: 1 },
-    ]);
+    expect(reload.state.draft?.editor).toEqual({
+      protein: 'Chorizo',
+      quantity: 3,
+    });
   });
 
-  it('commits the pending serving and intent before sending, rejects overlap and atomically advances after acceptance', async () => {
+  it('commits the pending line and intent before sending, rejects overlap and atomically advances after acceptance', async () => {
     const { store, session } = fixture();
     await session.initialize();
-    configure(session, { name: 'Pat', servings: [], editor: serving });
+    configure(session, {
+      name: 'Pat',
+      plates: [{ lines: [], sides: ['Grilled onions'] }],
+      editor: line,
+    });
     const finish = vi.spyOn(store, 'finishAttempt');
     const print = vi.fn<TicketPrinter['print']>(async (ticket, options) => {
       expect((await store.load())?.ticket).toEqual(ticket);
@@ -75,7 +68,9 @@ describe('successive orders and draft recovery', () => {
       expect((await store.load())?.attempts.at(-1)?.result).toBeUndefined();
       expect((await store.loadDraft())?.submittedTicketId).toBe(ticket.id);
       expect((await store.loadDraft())?.editor).toEqual(emptyEditor());
-      expect(ticket.servings).toHaveLength(1);
+      expect(ticket.plates).toEqual([
+        { lines: [line], sides: ['Grilled onions'] },
+      ]);
       return { status: 'accepted', simulated: false, message: 'Test only' };
     });
     const printer: TicketPrinter = { mode: 'linux-cups', label: 'Test', print };
@@ -89,7 +84,7 @@ describe('successive orders and draft recovery', () => {
     );
     expect(session.state.ticket?.displayName).toBe('Pat');
     expect(session.state.draft?.name).toBe('');
-    expect(session.state.draft?.servings).toEqual([]);
+    expect(session.state.draft?.plates).toEqual([{ lines: [], sides: [] }]);
     expect(session.state.draft?.editor).toEqual(emptyEditor());
     expect(session.state.draft?.submittedTicketId).toBeUndefined();
     expect(await store.loadDraft()).toEqual(session.state.draft);
@@ -104,31 +99,17 @@ describe('successive orders and draft recovery', () => {
     await session.initialize();
     configure(session, {
       name: 'Pat',
-      editingIndex: 0,
-      editor: {
-        ...serving,
-        flavors: [
-          { flavor: 'Chocolate Chip', count: 2 },
-          { flavor: 'Strawberry', count: 1 },
-        ],
-        toppings: ['Gummy Bears'],
-      },
+      editing: { plate: 0, line: 0 },
+      editor: { protein: 'Chorizo', quantity: 2 },
     });
     await session.submit(accepted());
     const original = session.state.ticket!;
-    expect(original.servings).toEqual([
-      {
-        container: 'Cup',
-        flavors: [
-          { flavor: 'Chocolate Chip', count: 2 },
-          { flavor: 'Strawberry', count: 1 },
-        ],
-        toppings: ['Gummy Bears'],
-      },
+    expect(original.plates).toEqual([
+      { lines: [{ protein: 'Chorizo', quantity: 2 }], sides: [] },
     ]);
     configure(session, {
       name: 'Next',
-      editor: { ...emptyEditor(), container: 'Sugar Cone' },
+      editor: { ...emptyEditor(), quantity: 4 },
     });
     const draft = session.state.draft;
     await session.print(accepted(), true);
@@ -147,15 +128,12 @@ describe('successive orders and draft recovery', () => {
     const { session } = fixture();
     await session.initialize();
     configure(session, {
-      editor: {
-        ...emptyEditor(),
-        flavors: [{ flavor: 'Chocolate', count: 1 }],
-      },
+      editor: { ...emptyEditor(), quantity: 3 },
     });
     const draft = session.state.draft;
     const printer = accepted();
     const send = vi.spyOn(printer, 'print');
-    await expect(session.submit(printer)).rejects.toThrow('choose a container');
+    await expect(session.submit(printer)).rejects.toThrow('choose a protein');
     expect(send).not.toHaveBeenCalled();
     expect(session.state.draft).toEqual(draft);
   });
@@ -176,7 +154,7 @@ describe('successive orders and draft recovery', () => {
         expect(session.state.attempts).toHaveLength(1);
       }
       await session.print(accepted(), true, true);
-      expect(session.state.draft?.servings).toEqual([]);
+      expect(session.state.draft?.plates).toEqual([{ lines: [], sides: [] }]);
       expect(session.state.attempts).toHaveLength(2);
     },
   );
@@ -194,7 +172,7 @@ describe('successive orders and draft recovery', () => {
     });
     const reload = new PrintSession(store, () => {});
     await reload.initialize();
-    expect(reload.state.draft?.servings).toEqual([]);
+    expect(reload.state.draft?.plates).toEqual([{ lines: [], sides: [] }]);
     expect(reload.state.draft?.submittedTicketId).toBeUndefined();
     expect(reload.state.ticket).toEqual(session.state.ticket);
     expect(reload.state.attempts).toHaveLength(1);

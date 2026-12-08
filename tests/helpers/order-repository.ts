@@ -6,6 +6,7 @@ import {
   sortOrders,
   type QueueOrder,
 } from '../../src/lib/orders/order';
+import { countTally } from '../../src/lib/orders/tally';
 
 /** Test fixture only; production order durability belongs to PostgreSQL. */
 export class MemoryOrderRepository implements OrderRepository {
@@ -41,6 +42,15 @@ export class MemoryOrderRepository implements OrderRepository {
     const done = sortOrders(records, 'done').slice(0, 8);
     return Object.freeze(
       status === 'open' ? open : status === 'done' ? done : [...open, ...done],
+    );
+  }
+  /** Mirrors Postgres: one submission per ticket, counted by its createdAt. */
+  async tally(since: string) {
+    return countTally(
+      [...this.records.values()]
+        .map((order) => order.ticket)
+        .filter((ticket) => ticket.createdAt >= since),
+      since,
     );
   }
 }

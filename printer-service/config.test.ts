@@ -94,7 +94,7 @@ describe('tailnet admin configuration', () => {
   const valid = {
     ORDER_PAD_ADMIN_ORIGIN: 'https://station.example.ts.net:8443',
     ORDER_PAD_ADMIN_SOCKET: '/run/order-pad/admin.sock',
-    ORDER_PAD_ADMIN_CAPABILITY: 'fionasicecream.com/cap/order-pad-admin',
+    ORDER_PAD_ADMIN_CAPABILITY: 'madrestacoshop.com/cap/order-pad-admin',
   };
 
   it('stays disabled when unset and reads a complete setup', () => {
@@ -102,7 +102,7 @@ describe('tailnet admin configuration', () => {
     const config = parseAdminConfig(valid, publicOrigin)!;
     expect(config.origin.host).toBe('station.example.ts.net:8443');
     expect(config.socket).toBe('/run/order-pad/admin.sock');
-    expect(config.capability).toBe('fionasicecream.com/cap/order-pad-admin');
+    expect(config.capability).toBe('madrestacoshop.com/cap/order-pad-admin');
     expect(Object.isFrozen(config)).toBe(true);
     const defaultPort = parseAdminConfig(
       {
@@ -161,10 +161,10 @@ describe('tailnet admin configuration', () => {
   it.each([
     '',
     'order-pad-admin',
-    'fionasicecream.com',
-    'fionasicecream.com/',
-    'Fionasicecream.com/cap/admin',
-    'fionasicecream.com/cap/order pad',
+    'madrestacoshop.com',
+    'madrestacoshop.com/',
+    'Madrestacoshop.com/cap/admin',
+    'madrestacoshop.com/cap/order pad',
     'tailscale.com/cap/drive',
     'login.tailscale.com/cap/x',
   ])('refuses capability %j', (capability) => {

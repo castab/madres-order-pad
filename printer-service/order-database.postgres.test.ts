@@ -296,7 +296,7 @@ it('captures with tracking off, excludes pre-cutoff tickets, and blocks prints d
         draft: {
           ...state.draft,
           name: ticket.customerName,
-          servings: ticket.servings,
+          plates: ticket.plates,
         },
       })
     ).body;
@@ -378,4 +378,84 @@ it('captures with tracking off, excludes pre-cutoff tickets, and blocks prints d
     await unavailable.$disconnect();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+it('tallies tacos from submissions since the day start, once per order', async () => {
+  const orders = new Orders(repository, cutoff, () => cutoff);
+  expect(await orders.tally(cutoff)).toEqual({
+    since: cutoff,
+    tacos: 0,
+    byProtein: [],
+  });
+  const later = sampleTicket('later', '2026-10-11T21:00:00.000Z');
+  const atCutoff = sampleTicket('at-cutoff', cutoff);
+  await orders.upsert(ticket);
+  await orders.upsert(later);
+  await orders.upsert(later);
+  await orders.upsert(atCutoff);
+  await orders.setStatus(ticket.id, 'done');
+  await orders.setStatus(ticket.id, 'open');
+  const tally = await orders.tally('2026-10-11T20:00:00.001Z');
+  expect(tally).toEqual({
+    since: '2026-10-11T20:00:00.001Z',
+    tacos: 7,
+    byProtein: [
+      { protein: 'Asada', count: 3 },
+      { protein: 'Adobada', count: 2 },
+      { protein: 'Chicken', count: 1 },
+      { protein: 'Chorizo', count: 1 },
+    ],
+  });
+  // Three orders of 7 from the cutoff on; completed, reopened and repeated
+  // submissions never count again.
+  expect((await orders.tally(cutoff)).tacos).toBe(21);
+});
+
+it('never counts a reprint in the tally', async () => {
+  const station = new PostgresStationRepository(database, cutoff, () => cutoff);
+  let snapshot = await station.load();
+  snapshot = await station.mutate({
+    revision: snapshot.revision,
+    operation: 'saveDraft',
+    draft: {
+      ...snapshot.draft,
+      plates: [{ lines: [{ protein: 'Asada', quantity: 3 }], sides: [] }],
+    },
+  });
+  const attempt = (id: string, reprint: boolean) => ({
+    id,
+    ticketId: 'tally-ticket',
+    startedAt: cutoff,
+    reprint,
+    mode: 'linux-cups' as const,
+  });
+  snapshot = await station.mutate({
+    revision: snapshot.revision,
+    operation: 'startOrder',
+    attempt: attempt('first', false),
+  });
+  snapshot = await station.mutate({
+    revision: snapshot.revision,
+    operation: 'finishAttempt',
+    attempt: {
+      ...attempt('first', false),
+      completedAt: cutoff,
+      result: {
+        status: 'failed',
+        code: 'transport',
+        simulated: false,
+        message: 'No job was submitted.',
+      },
+    },
+  });
+  await station.mutate({
+    revision: snapshot.revision,
+    operation: 'startAttempt',
+    attempt: attempt('second', true),
+  });
+  const orders = new Orders(repository, cutoff, () => cutoff);
+  expect(await orders.tally(cutoff)).toMatchObject({
+    tacos: 3,
+    byProtein: [{ protein: 'Asada', count: 3 }],
+  });
 });

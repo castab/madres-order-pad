@@ -28,7 +28,7 @@ describe('Linux CUPS printing', () => {
     expect(() => parseRequest({ ...request, attemptId: 1 })).toThrow();
     expect(() => parseRequest({ ...request, reprint: 'false' })).toThrow();
     expect(() =>
-      parseRequest({ ...request, ticket: { ...ticket, servings: [] } }),
+      parseRequest({ ...request, ticket: { ...ticket, plates: [] } }),
     ).toThrow();
     expect(() => new Cups('-h remote')).toThrow();
     expect(parseRequest(request).ticket).toEqual(ticket);

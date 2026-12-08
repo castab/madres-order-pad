@@ -67,13 +67,13 @@ const ran = (calls: [string, string[], RunOptions | undefined][]) =>
   calls.map(([program, args]) => [program, ...args.slice(0, 1)].join(' '));
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'order-pad-updater-'));
+  dir = await mkdtemp(join(tmpdir(), 'madres-order-pad-updater-'));
   paths = {
     root: join(dir, 'opt'),
     state: join(dir, 'state'),
     backups: join(dir, 'backups'),
     config: join(dir, 'updater.conf'),
-    env: join(dir, 'order-pad.env'),
+    env: join(dir, 'madres-order-pad.env'),
     units: join(dir, 'units'),
   };
   await writeFile(
@@ -136,12 +136,12 @@ it('says when a release ships systemd units that differ from the installed ones'
   const shipped = join(paths.root, 'releases', 'v0.3.0', 'deploy', 'systemd');
   await mkdir(shipped, { recursive: true });
   await writeFile(
-    join(shipped, 'order-pad.service'),
+    join(shipped, 'madres-order-pad.service'),
     '[Service]\nTimeoutStopSec=90\n',
   );
   const { fake, logs } = host();
   await new Updater(fake, paths).apply('v0.3.0');
-  expect(logs.at(-1)).toContain('ships a different order-pad.service');
+  expect(logs.at(-1)).toContain('ships a different madres-order-pad.service');
 });
 
 it('changes nothing while staff are working or a CUPS job is pending', async () => {
@@ -211,7 +211,7 @@ it('blocks further updates when a migration fails', async () => {
   expect(ran(calls).at(-1)).toBe('systemctl start');
   expect(await updater.blocked()).toContain('P3018');
   await expect(updater.apply('v0.3.0')).rejects.toThrow(
-    'order-pad-ops unblock',
+    'madres-order-pad-ops unblock',
   );
   expect(await readlink(join(paths.root, 'current'))).toBe(
     join('releases', 'v0.2.0'),
@@ -245,7 +245,7 @@ it('verifies, stages and hands off to the new release inside the window', async 
   const tarball = 'release tarball';
   const sum = createHash('sha256').update(tarball).digest('hex');
   const url = (name: string) =>
-    `https://github.com/castab/event-order-pad/releases/download/v0.3.0/${name}`;
+    `https://github.com/castab/madres-order-pad/releases/download/v0.3.0/${name}`;
   const assets: Record<string, string> = {
     [tarballName('v0.3.0')]: tarball,
     SHA256SUMS: `${sum}  ${tarballName('v0.3.0')}\n`,
@@ -292,7 +292,7 @@ it('verifies, stages and hands off to the new release inside the window', async 
   expect(await updater.update()).toBe('applied');
   const cosign = calls.find(([program]) => program === 'cosign')![1];
   expect(cosign).toContain(
-    '^https://github\\.com/castab/event-order-pad/\\.github/workflows/release\\.yml@refs/tags/v0\\.3\\.0$',
+    '^https://github\\.com/castab/madres-order-pad/\\.github/workflows/release\\.yml@refs/tags/v0\\.3\\.0$',
   );
   // cosign cannot read a blob over 128 MiB, so the attestation is checked by digest.
   expect(cosign.slice(-4)).toEqual(['--digest', sum, '--digestAlg', 'sha256']);

@@ -11,7 +11,9 @@
   } from '#lib/orders/order.js';
   import { fetchTrackingEnabled } from '#lib/orders/features.js';
   import { QueueFeed } from '#lib/orders/stream.js';
-  import { totalScoops } from '#lib/tickets/ticket.js';
+  import { totalTacos, type Plate } from '#lib/tickets/ticket.js';
+  import { fetchTally } from '#lib/orders/tally-client.js';
+  import type { Tally } from '#lib/orders/tally.js';
   import AccessMenu from '#lib/auth/AccessMenu.svelte';
   import { sessionExpiry } from '#lib/auth/session-context.js';
 
@@ -33,9 +35,22 @@
   let ageTimer: ReturnType<typeof setInterval> | undefined;
   const open = $derived(sortOrders(orders, 'open'));
   const done = $derived(sortOrders(orders, 'done').slice(0, 8));
-  const servingCount = $derived(
-    open.reduce((n, o) => n + o.ticket.servings.length, 0),
+  const tacoCount = $derived(
+    open.reduce((n, o) => n + totalTacos(o.ticket.plates), 0),
   );
+  let today = $state<Tally>();
+  let todayOpen = $state(false);
+  let tallyRequest = 0;
+  /** The station tally is informational; a failed read just shows a dash. */
+  async function refreshTally() {
+    const request = ++tallyRequest;
+    try {
+      const next = await fetchTally();
+      if (request === tallyRequest && !stopped) today = next;
+    } catch {
+      if (request === tallyRequest && !stopped) today = undefined;
+    }
+  }
   const oldest = $derived(open.length ? waitMinutes(open[0], now) : 0);
   const openIds = $derived(open.map((o) => o.ticket.id));
   const openById = $derived(new Map(open.map((o) => [o.ticket.id, o])));
@@ -121,6 +136,7 @@
     }).format(new Date(date));
   const plural = (n: number, word: string) =>
     `${n} ${word}${n === 1 ? '' : 's'}`;
+  const sidesText = (plate: Plate) => plate.sides.join(' + ') || 'No sides';
 
   async function checkFeatures(reconnect: boolean) {
     if (checkingFeatures || stopped) return;
@@ -146,6 +162,7 @@
           loaded = state.loaded;
           checking = state.connecting;
           connectionError = state.error;
+          if (state.updatedAt !== lastUpdated) void refreshTally();
           lastUpdated = state.updatedAt;
           now = Date.now();
           if (state.error) void checkFeatures(false);
@@ -197,9 +214,9 @@
 </script>
 
 <svelte:head
-  ><title>Now Scooping · Order Pad</title><meta
+  ><title>On the Grill · Order Pad</title><meta
     name="description"
-    content="Track open ice cream orders and mark completed orders done."
+    content="Track open taco orders and mark completed orders done."
   /></svelte:head
 >
 
@@ -208,62 +225,62 @@
   {@const age = waitMinutes(order, now)}
   <article
     class="queue-card"
-    aria-label={`Order #${ticket.reference} · ${ticket.displayName}`}
+    aria-label={`Order #${ticket.reference}${ticket.customerName ? ` · ${ticket.customerName}` : ''}`}
     aria-posinset={position.get(ticket.id)}
     aria-setsize={open.length}
   >
     <header>
       <div class="order-identity">
         <h2>#{ticket.reference}</h2>
-        <p>{ticket.displayName}</p>
+        {#if ticket.customerName}<p>{ticket.customerName}</p>{/if}
       </div>
       <div class="order-wait">
         <span
           class="wait-badge"
-          class:moss={waitTone(age) === 'moss'}
-          class:olive={waitTone(age) === 'olive'}
-          class:rust={waitTone(age) === 'rust'}
+          class:fresh={waitTone(age) === 'fresh'}
+          class:waiting={waitTone(age) === 'waiting'}
+          class:late={waitTone(age) === 'late'}
           aria-label={`Wait ${waitLabel(age)}`}>{waitLabel(age)}</span
         ><time datetime={order.submittedAt}>{clock(order.submittedAt)}</time>
       </div>
     </header>
-    <ol class="queue-servings">
-      {#each ticket.servings as serving, index}<li>
-          <span class="queue-serving-number">{index + 1}</span>
-          <div class="serving-detail">
-            <strong
-              >{plural(totalScoops(serving), 'scoop')} · {serving.container}</strong
-            >
-            <ul class="chips" aria-label="Flavors">
-              {#each serving.flavors as portion (portion.flavor)}
-                <li class="chip flavor-chip">
-                  <span class="chip-count">{portion.count}</span>
-                  <span class="chip-name">{portion.flavor}</span>
+    <ol class="queue-plates">
+      {#each ticket.plates as plate, index (index)}<li>
+          {#if ticket.plates.length > 1}<h3 class="queue-plate-title">
+              Plate {index + 1} of {ticket.plates.length} · {plural(
+                totalTacos([plate]),
+                'taco',
+              )}
+            </h3>{/if}
+          {#if plate.sides.length}
+            <ul class="chips" aria-label="Sides">
+              {#each plate.sides as side (side)}
+                <li class="chip side-chip">
+                  <svg
+                    aria-hidden="true"
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.5"
+                    stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg
+                  >
+                  <span class="chip-name">{side}</span>
                 </li>
               {/each}
             </ul>
-            {#if serving.toppings.length}
-              <ul class="chips" aria-label="Toppings">
-                {#each serving.toppings as topping (topping)}
-                  <li class="chip topping-chip">
-                    <svg
-                      aria-hidden="true"
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2.5"
-                      stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg
-                    >
-                    <span class="chip-name">{topping}</span>
-                  </li>
-                {/each}
-              </ul>
-            {:else}
-              <span class="chip no-toppings">No toppings</span>
-            {/if}
-          </div>
+          {:else}
+            <span class="chip no-sides">{sidesText(plate)}</span>
+          {/if}
+          <ul class="chips" aria-label="Tacos">
+            {#each plate.lines as line (line.protein)}
+              <li class="chip taco-chip">
+                <span class="chip-count">{line.quantity}</span>
+                <span class="chip-name">{line.protein}</span>
+              </li>
+            {/each}
+          </ul>
         </li>{/each}
     </ol>
     <div class="done-action">
@@ -283,13 +300,13 @@
       <a href="/" aria-label="Order builder"
         ><img
           class="brand-logo"
-          src="/logo.svg"
-          alt="Fiona's Ice Cream"
-          width="83"
-          height="44"
+          src="/logo-white.png"
+          alt="Madres Taco Shop"
+          width="117"
+          height="40"
         /></a
       ><span class="header-rule" aria-hidden="true"></span>
-      <h1>Now Scooping</h1>
+      <h1>On the Grill</h1>
     </div>
     {#if expiresAt()}<div class="queue-user">
         <AccessMenu expiresAt={expiresAt()!} />
@@ -303,15 +320,46 @@
           <dt>open</dt>
         </div>
         <div>
-          <dd>{loaded ? servingCount : '—'}</dd>
-          <dt>servings to build</dt>
+          <dd>{loaded ? tacoCount : '—'}</dd>
+          <dt>tacos to make</dt>
         </div>
         <div>
           <dd>{open.length ? (oldest < 1 ? '<1m' : `${oldest}m`) : '—'}</dd>
           <dt>oldest wait</dt>
         </div>
+        <div>
+          <dd>
+            <button
+              class="today-button"
+              aria-expanded={todayOpen}
+              aria-controls="today-breakdown"
+              aria-label="Tacos sent today"
+              onclick={() => {
+                todayOpen = !todayOpen;
+                if (todayOpen) void refreshTally();
+              }}>{today ? today.tacos : '—'}</button
+            >
+          </dd>
+          <dt>tacos today</dt>
+        </div>
       </dl>{/if}
   </header>
+  {#if todayOpen}<div
+      id="today-breakdown"
+      class="today-breakdown"
+      role="region"
+      aria-label="Today by protein"
+    >
+      {#each today?.byProtein ?? [] as { protein, count } (protein)}<span
+          class="chip taco-chip"
+          ><span class="chip-count">{count}</span>
+          <span class="chip-name">{protein}</span></span
+        >{:else}<span class="chip no-sides"
+          >{today
+            ? 'No tacos yet today.'
+            : 'Today’s tally is unavailable.'}</span
+        >{/each}
+    </div>{/if}
   <main class="queue-content" bind:clientWidth={contentWidth}>
     {#if trackingEnabled === false}
       <section class="queue-empty" aria-label="Order tracking disabled">
@@ -427,11 +475,11 @@
   .header-rule {
     width: 1px;
     height: 28px;
-    background: rgba(237, 229, 211, 0.3);
+    background: color-mix(in oklch, var(--talavera-white) 30%, transparent);
   }
   h1 {
     margin: 0;
-    color: var(--cream-200);
+    color: var(--barro-tan-50);
     font-size: 15px;
     font-weight: 600;
     line-height: 1;
@@ -456,13 +504,13 @@
   }
   .queue-metrics dd {
     margin: 0;
-    color: var(--cream-100);
+    color: var(--talavera-white);
     font-size: 28px;
     font-weight: 700;
     line-height: 1;
   }
   .queue-metrics dt {
-    color: var(--olive-100);
+    color: var(--luna-brown-100);
     font-size: 12px;
     font-weight: 600;
     letter-spacing: 0.2em;
@@ -546,62 +594,46 @@
   .wait-badge {
     padding: 6px 10px;
     border-radius: var(--radius-pill);
-    color: var(--cream-100);
+    color: var(--talavera-white);
     font-size: 12px;
     font-weight: 600;
     line-height: 1;
   }
-  .moss {
-    background: var(--moss-600);
+  .fresh {
+    background: var(--state-success);
   }
-  .olive {
-    background: var(--olive-700);
+  .waiting {
+    background: var(--state-warning);
   }
-  .rust {
-    background: var(--rust-600);
+  .late {
+    background: var(--state-danger);
   }
   .order-wait time {
     font-size: 13px;
     line-height: 1;
     color: var(--text-muted);
   }
-  .queue-servings {
+  .queue-plates {
     margin: 0;
     padding: 4px 18px;
     list-style: none;
     display: flex;
     flex-direction: column;
   }
-  .queue-servings > li {
+  .queue-plates > li {
     padding: 12px 0;
-    display: flex;
-    gap: 12px;
-    border-bottom: 1px dashed var(--border-soft);
-  }
-  .queue-serving-number {
-    width: 26px;
-    height: 26px;
-    flex-shrink: 0;
-    border-radius: 50%;
-    background: var(--olive-700);
-    color: var(--cream-100);
-    font-size: 12px;
-    font-weight: 700;
-    display: grid;
-    place-items: center;
-  }
-  .serving-detail {
-    flex: 1;
-    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 8px;
+    border-bottom: 1px dashed var(--border-soft);
   }
-  .serving-detail strong {
-    font-size: 15px;
+  .queue-plate-title {
+    margin: 0;
+    font-size: 13px;
     font-weight: 600;
-    line-height: 26px;
-    color: var(--text-heading);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-muted);
   }
   .chips {
     margin: 0;
@@ -622,7 +654,7 @@
     line-height: 1;
     white-space: nowrap;
   }
-  .flavor-chip {
+  .taco-chip {
     padding: 0 12px 0 4px;
     gap: 8px;
     border-radius: var(--radius-pill);
@@ -634,43 +666,65 @@
     box-sizing: border-box;
     padding: 0 6px;
     border-radius: var(--radius-pill);
-    background: var(--olive-900);
-    color: var(--cream-100);
+    background: var(--luna-brown-900);
+    color: var(--talavera-white);
     font-size: 13px;
     font-weight: 700;
     line-height: 24px;
     text-align: center;
   }
-  .flavor-chip .chip-name {
+  .taco-chip .chip-name {
     font-size: 14px;
     font-weight: 500;
     color: var(--text-heading);
   }
-  .topping-chip {
+  .side-chip {
     padding: 0 12px 0 8px;
     gap: 6px;
     border-radius: 6px;
-    border: 1.5px solid var(--olive-700);
+    border: 1.5px solid var(--luna-brown-700);
     background: var(--surface-card);
-    color: var(--olive-700);
+    color: var(--luna-brown-700);
   }
-  .topping-chip svg {
+  .side-chip svg {
     flex-shrink: 0;
   }
-  .topping-chip .chip-name {
+  .side-chip .chip-name {
     font-size: 14px;
     font-weight: 600;
-    color: var(--olive-900);
+    color: var(--luna-brown-900);
   }
-  .no-toppings {
+  .no-sides {
     align-self: flex-start;
     padding: 0 12px;
     border-radius: 6px;
-    border: 1.5px dashed var(--paper-300);
+    border: 1.5px dashed var(--luna-brown-300);
     font-size: 14px;
     font-weight: 500;
     line-height: 1;
     color: var(--text-muted);
+  }
+  .today-button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1.5px solid
+      color-mix(in oklch, var(--talavera-white) 40%, transparent);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+  }
+  .today-button[aria-expanded='true'] {
+    background: color-mix(in oklch, var(--talavera-white) 18%, transparent);
+  }
+  .today-breakdown {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 28px;
+    background: var(--surface-sunken);
+    border-bottom: 1px solid var(--border-soft);
   }
   .done-action {
     padding: 12px 18px 16px;
@@ -685,7 +739,7 @@
     display: flex;
     align-items: center;
     gap: 14px;
-    background: var(--paper-200);
+    background: var(--barro-tan);
     border-top: 1px solid var(--border-soft);
     overflow-x: auto;
   }
@@ -703,7 +757,7 @@
     min-height: 44px;
     padding: 0 6px 0 16px;
     border-radius: var(--radius-pill);
-    background: var(--cream-100);
+    background: var(--talavera-white);
     display: flex;
     align-items: center;
     gap: 8px;
@@ -754,7 +808,7 @@
   }
   .queue-error {
     padding: 16px;
-    border: 1.5px solid var(--rust-600);
+    border: 1.5px solid var(--state-danger);
     border-radius: var(--radius-card);
     background: var(--surface-card);
     margin-bottom: 20px;
@@ -765,7 +819,7 @@
     font-size: 14px;
   }
   .queue-error strong {
-    color: var(--rust-600);
+    color: var(--state-danger);
   }
   .queue-error p {
     margin: 4px 0 0;

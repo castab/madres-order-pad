@@ -67,7 +67,7 @@ it('subscribes atomically, broadcasts ordered frozen snapshots, and ignores no-o
   await orders.upsert(ticket);
   await orders.setStatus(ticket.id, 'done');
   expect(seen.map((s) => s.revision)).toEqual([1, 2]);
-  expect(Object.isFrozen(seen[0].orders[0].ticket.servings)).toBe(true);
+  expect(Object.isFrozen(seen[0].orders[0].ticket.plates)).toBe(true);
   unsubscribe();
   await orders.setStatus(ticket.id, 'open');
   expect(seen).toHaveLength(2);

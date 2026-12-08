@@ -2,6 +2,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient, Prisma } from './generated/prisma/client';
 import { parseTicket, type OrderTicket } from '../src/lib/tickets/ticket';
 import { parseOrder, type QueueOrder } from '../src/lib/orders/order';
+import { parseTally, type Tally } from '../src/lib/orders/tally';
 import { OrderNotFound, type OrderRepository } from './orders';
 import { parseDatabaseUrl } from './config';
 
@@ -116,5 +117,26 @@ export class PostgresOrderRepository implements OrderRepository {
         CASE WHEN group_order = 1 THEN occurred_at END DESC, order_id
     `);
     return Object.freeze(events.map(project));
+  }
+  async tally(since: string): Promise<Tally> {
+    // Each order has exactly one submitted event; later events and reprints add nothing.
+    // reset-numbers starts the tally over too: only events after its mark count.
+    const rows = await this.database.$queryRaw<
+      { protein: string; count: number }[]
+    >(Prisma.sql`
+      SELECT line->>'protein' AS protein, SUM((line->>'quantity')::int)::int AS count
+      FROM order_events e
+      CROSS JOIN LATERAL jsonb_array_elements(e.order_jsonb->'plates') AS plate
+      CROSS JOIN LATERAL jsonb_array_elements(plate->'lines') AS line
+      WHERE e.event_type = 'submitted'
+        AND (e.order_jsonb->>'createdAt')::timestamptz >= ${since}::timestamptz
+        AND e.event_id > COALESCE((SELECT numbers_after_event FROM station WHERE id = 1), 0)
+      GROUP BY 1
+    `);
+    return parseTally({
+      since,
+      tacos: rows.reduce((n, row) => n + row.count, 0),
+      byProtein: rows,
+    });
   }
 }

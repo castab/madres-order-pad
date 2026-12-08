@@ -302,10 +302,7 @@ test('a new code during a print waits for it, then recovers its durable result w
     await route.fulfill({ json: { attemptId: body.attemptId, result } });
   });
   await page.goto('/');
-  await page
-    .getByRole('button', { name: 'Add a Vanilla scoop', exact: true })
-    .click();
-  await page.getByRole('button', { name: 'Cup', exact: true }).click();
+  await page.getByRole('button', { name: 'Asada', exact: true }).click();
   await page.getByRole('button', { name: /^Print order/ }).click();
   await printing;
   auth.rotate('ZYXWV98765');

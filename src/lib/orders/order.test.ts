@@ -16,7 +16,7 @@ const order = parseOrder({
 describe('queue orders and wait labels', () => {
   it('validates frozen tickets, status and exact timestamps', () => {
     expect(Object.isFrozen(order)).toBe(true);
-    expect(Object.isFrozen(order.ticket.servings[0])).toBe(true);
+    expect(Object.isFrozen(order.ticket.plates[0])).toBe(true);
     for (const value of [
       null,
       {},
@@ -25,7 +25,7 @@ describe('queue orders and wait labels', () => {
       { ...order, submittedAt: '2026-02-31T20:00:00.000Z' },
       { ...order, doneAt: ticket.createdAt },
       { ...order, status: 'done' },
-      { ...order, ticket: { ...ticket, servings: [] } },
+      { ...order, ticket: { ...ticket, plates: [] } },
     ])
       expect(() => parseOrder(value)).toThrow();
     expect(
@@ -33,14 +33,14 @@ describe('queue orders and wait labels', () => {
     ).toBe('done');
   });
   it.each([
-    [-1, 0, 'Just now', 'moss'],
-    [0, 0, 'Just now', 'moss'],
-    [59999, 0, 'Just now', 'moss'],
-    [60000, 1, '1 min', 'moss'],
-    [299999, 4, '4 min', 'moss'],
-    [300000, 5, '5 min', 'olive'],
-    [599999, 9, '9 min', 'olive'],
-    [600000, 10, '10 min', 'rust'],
+    [-1, 0, 'Just now', 'fresh'],
+    [0, 0, 'Just now', 'fresh'],
+    [59999, 0, 'Just now', 'fresh'],
+    [60000, 1, '1 min', 'fresh'],
+    [299999, 4, '4 min', 'fresh'],
+    [300000, 5, '5 min', 'waiting'],
+    [599999, 9, '9 min', 'waiting'],
+    [600000, 10, '10 min', 'late'],
   ])(
     'maps elapsed %i ms to wait labels and tones',
     (elapsed, minutes, label, tone) => {

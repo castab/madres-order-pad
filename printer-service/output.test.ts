@@ -13,7 +13,7 @@ afterEach(async () => {
   for (const directory of directories.splice(0))
     await rm(directory, { recursive: true, force: true });
 });
-const font = resolve('static/fonts/poppins-400.ttf');
+const font = resolve('tests/fixtures/receipt-font.ttf');
 const ticket = sampleTicket('pdf-ticket', '2026-10-14T20:00:00.000Z');
 const request = { ticket, attemptId: 'pdf-attempt', reprint: false };
 async function fixture() {

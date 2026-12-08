@@ -2,7 +2,7 @@ import { systemHost } from './ops/system';
 import { Updater } from './ops/updater';
 
 const usage =
-  'Usage: order-pad-ops <status|check|idle|update [--now]|apply <tag> [--now] [--initial] [--allow-manual-migrations]|rollback|unblock>';
+  'Usage: madres-order-pad-ops <status|check|idle|update [--now]|apply <tag> [--now] [--initial] [--allow-manual-migrations]|rollback|unblock>';
 const flags = new Set([
   '--now',
   '--initial',

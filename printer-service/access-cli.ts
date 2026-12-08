@@ -12,6 +12,7 @@ import {
   revokeAccess,
 } from './access-admin';
 import { Cups } from './cups';
+import { resetOrderNumbers } from './numbering';
 import { PdfOutput } from './output';
 import { accessExpiry } from './receipt';
 import { formatAccessCode, MINT_LIMIT } from '../src/lib/auth/model';
@@ -23,13 +24,13 @@ try {
   const noPrint = args.includes('--no-print');
   const [command, ...extra] = args.filter((arg) => arg !== '--no-print');
   if (
-    !['mint', 'status', 'revoke'].includes(command) ||
+    !['mint', 'status', 'revoke', 'reset-numbers'].includes(command) ||
     (command === 'mint'
       ? extra.length > 1 || (extra.length === 1 && !/^\d+$/.test(extra[0]))
       : extra.length || noPrint)
   )
     throw new Error(
-      `Usage: npm run access -- <mint [1-${MINT_LIMIT}] [--no-print]|status|revoke>`,
+      `Usage: npm run access -- <mint [1-${MINT_LIMIT}] [--no-print]|status|revoke|reset-numbers>`,
     );
   const printMode = parsePrintMode(process.env.ORDER_PAD_PRINT_MODE);
   database = createOrderDatabase(parseDatabaseUrl(process.env.DATABASE_URL));
@@ -75,6 +76,11 @@ try {
         }
       }
     }
+  } else if (command === 'reset-numbers') {
+    const { last } = await resetOrderNumbers(database);
+    console.log(
+      `Order numbers and today’s taco tally start over: the next order is #0001 (the last was #${String(last).padStart(4, '0')}). Printed tickets, reprints and the queue are unchanged.`,
+    );
   } else if (command === 'revoke') {
     const result = await revokeAccess(database, 'all');
     console.log(

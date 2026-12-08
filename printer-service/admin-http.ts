@@ -33,11 +33,11 @@ export const adminAccessPath = '/api/admin/access';
 export const adminMenuPath = '/api/admin/menu';
 // The page shares the app's self-hosted logo and font, read from the static build.
 const pageAssets: Record<string, string> = {
-  '/logo.svg': 'image/svg+xml',
+  '/logo-white.png': 'image/png',
   ...Object.fromEntries(
     [400, 500, 600, 700].map((weight) => [
-      `/fonts/poppins-${weight}.ttf`,
-      'font/ttf',
+      `/fonts/jost-${weight}.woff2`,
+      'font/woff2',
     ]),
   ),
 };

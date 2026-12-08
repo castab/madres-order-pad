@@ -32,7 +32,7 @@ const id = async (name: string) => {
   )!.id;
 };
 
-it('seeds the menu that used to be hard-coded, in order, at revision 0', async () => {
+it('seeds the opening menu, in order, at revision 0', async () => {
   const current = await menu.load();
   expect(current.revision).toBe(0);
   expect(await menu.revision()).toBe(0);
@@ -44,40 +44,40 @@ it('adds, edits, moves and removes durably, renumbering and bumping the revision
   await menu.change(
     {
       command: 'add',
-      category: 'flavor',
-      displayName: 'Mint Chip',
-      description: 'Cool.',
+      category: 'protein',
+      displayName: 'Al Pastor',
+      description: 'Spit-roasted.',
     },
     0,
   );
   await menu.change(
-    { command: 'edit', id: await id('Vanilla'), displayName: 'French Vanilla' },
+    { command: 'edit', id: await id('Chicken'), displayName: 'Pollo' },
     1,
   );
   await menu.change(
-    { command: 'move', id: await id('Mint Chip'), direction: 'up' },
+    { command: 'move', id: await id('Al Pastor'), direction: 'up' },
     2,
   );
   const after = await menu.change(
-    { command: 'remove', id: await id('Chocolate') },
+    { command: 'remove', id: await id('Asada') },
     3,
   );
   expect(after.revision).toBe(4);
-  expect(menuNames(after, 'flavor')).toEqual([
-    'French Vanilla',
-    'Strawberry',
-    'Mint Chip',
-    'Chocolate Chip',
+  expect(menuNames(after, 'protein')).toEqual([
+    'Pollo',
+    'Chorizo',
+    'Al Pastor',
+    'Adobada',
   ]);
-  expect(after.flavor.map((c) => c.position)).toEqual([0, 1, 2, 3]);
+  expect(after.protein.map((c) => c.position)).toEqual([0, 1, 2, 3]);
   const other = createOrderDatabase(url);
   try {
     const reloaded = await new PostgresMenu(other).load();
     expect(reloaded).toEqual(after);
-    expect(reloaded.flavor[2].data).toEqual({
-      category: 'flavor',
-      displayName: 'Mint Chip',
-      description: 'Cool.',
+    expect(reloaded.protein[2].data).toEqual({
+      category: 'protein',
+      displayName: 'Al Pastor',
+      description: 'Spit-roasted.',
     });
     expect(await new PostgresMenu(other).revision()).toBe(4);
   } finally {
@@ -87,27 +87,27 @@ it('adds, edits, moves and removes durably, renumbering and bumping the revision
 
 it('refuses stale revisions and refused changes without writing anything', async () => {
   await expect(
-    menu.change({ command: 'remove', id: await id('Cup') }, 7),
+    menu.change({ command: 'remove', id: await id('Grilled onions') }, 7),
   ).rejects.toBeInstanceOf(MenuConflict);
   await expect(
     menu.change(
-      { command: 'add', category: 'topping', displayName: 'gummy bears' },
+      { command: 'add', category: 'side', displayName: 'grilled peppers' },
       0,
     ),
   ).rejects.toBeInstanceOf(MenuRefused);
   const current = await menu.load();
   expect(current.revision).toBe(0);
-  expect(menuNames(current, 'container')).toEqual(defaultChoices.container);
+  expect(menuNames(current, 'side')).toEqual(defaultChoices.side);
 });
 
 it('serializes concurrent changes from the same revision', async () => {
   const results = await Promise.allSettled([
     menu.change(
-      { command: 'add', category: 'flavor', displayName: 'Pistachio' },
+      { command: 'add', category: 'protein', displayName: 'Carnitas' },
       0,
     ),
     menu.change(
-      { command: 'add', category: 'flavor', displayName: 'Coffee' },
+      { command: 'add', category: 'protein', displayName: 'Barbacoa' },
       0,
     ),
   ]);
@@ -121,30 +121,30 @@ it('serializes concurrent changes from the same revision', async () => {
   );
   const current = await menu.load();
   expect(current.revision).toBe(1);
-  expect(current.flavor).toHaveLength(5);
+  expect(current.protein).toHaveLength(5);
 });
 
 it('enforces category, matching data and unique names in the table itself', async () => {
   const insert = (category: string, data: unknown) =>
-    database.$executeRaw`INSERT INTO fionas_choices (category, position, data) VALUES (${category}, 9, ${JSON.stringify(data)}::jsonb)`;
+    database.$executeRaw`INSERT INTO madres_choices (category, position, data) VALUES (${category}, 9, ${JSON.stringify(data)}::jsonb)`;
   await expect(
-    insert('cone', { category: 'cone', displayName: 'Waffle' }),
+    insert('topping', { category: 'topping', displayName: 'Salsa' }),
   ).rejects.toThrow();
   await expect(
-    insert('flavor', { category: 'topping', displayName: 'Waffle' }),
+    insert('protein', { category: 'side', displayName: 'Salsa' }),
   ).rejects.toThrow();
-  await expect(insert('flavor', { category: 'flavor' })).rejects.toThrow();
+  await expect(insert('protein', { category: 'protein' })).rejects.toThrow();
   await expect(
-    insert('flavor', { category: 'flavor', displayName: 'VANILLA' }),
+    insert('protein', { category: 'protein', displayName: 'ASADA' }),
   ).rejects.toThrow();
   await expect(
-    insert('topping', { category: 'topping', displayName: 'Vanilla' }),
+    insert('side', { category: 'side', displayName: 'Asada' }),
   ).resolves.toBe(1);
 });
 
 it('shares the station row with the order counter without disturbing numbering', async () => {
   await menu.change(
-    { command: 'add', category: 'topping', displayName: 'Hot Fudge' },
+    { command: 'add', category: 'side', displayName: 'Grilled jalapeños' },
     0,
   );
   const cutoff = '2026-10-11T20:00:00.000Z';
@@ -155,11 +155,8 @@ it('shares the station row with the order counter without disturbing numbering',
     operation: 'saveDraft',
     draft: {
       ...snapshot.draft,
-      editor: {
-        flavors: [{ flavor: 'Vanilla', count: 1 }],
-        container: 'Cup',
-        toppings: ['Hot Fudge'],
-      },
+      plates: [{ lines: [], sides: ['Grilled jalapeños'] }],
+      editor: { protein: 'Asada', quantity: 2 },
     },
   });
   const saved = await station.mutate({
@@ -174,6 +171,10 @@ it('shares the station row with the order counter without disturbing numbering',
     },
   });
   expect(saved.saved?.ticket.reference).toBe('0001');
-  expect(saved.saved?.ticket.servings[0].toppings).toEqual(['Hot Fudge']);
+  expect(saved.saved?.ticket.displayName).toBe('Order #0001');
+  expect(saved.saved?.ticket.plates[0]).toEqual({
+    lines: [{ protein: 'Asada', quantity: 2 }],
+    sides: ['Grilled jalapeños'],
+  });
   expect(await menu.revision()).toBe(1);
 });
