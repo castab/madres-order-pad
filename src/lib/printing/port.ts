@@ -29,8 +29,15 @@ export interface TicketPrinter {
   readonly label: string;
   print(
     ticket: OrderTicket,
-    options: { readonly reprint: boolean; readonly attemptId: string },
+    options: PrintOptions,
   ): Promise<PrintAttemptResult | PrintHandoff>;
+}
+
+export interface PrintOptions {
+  readonly reprint: boolean;
+  readonly attemptId: string;
+  /** Also print a slip for the customer in the same job; omitted when off. */
+  readonly customerCopy?: true;
 }
 
 /** External app launch is pending intent, never a successful print result. */
@@ -52,6 +59,8 @@ export interface PrintAttempt {
   // Keep the original IV adapter identifier readable in existing histories.
   readonly mode: TicketPrinter['mode'] | 'star-usb';
   readonly reprint: boolean;
+  /** Committed with the attempt, so the service prints only what was saved. */
+  readonly customerCopy?: true;
   readonly result?: PrintAttemptResult;
   readonly completedAt?: string;
 }
@@ -112,6 +121,7 @@ export function parseAttempt(value: unknown): PrintAttempt {
       v.mode,
     ) ||
     typeof v.reprint !== 'boolean' ||
+    (v.customerCopy !== undefined && typeof v.customerCopy !== 'boolean') ||
     typeof v.startedAt !== 'string' ||
     !Number.isFinite(Date.parse(v.startedAt)) ||
     (v.completedAt !== undefined &&
@@ -125,6 +135,7 @@ export function parseAttempt(value: unknown): PrintAttempt {
     ticketId: v.ticketId,
     mode: v.mode,
     reprint: v.reprint,
+    ...(v.customerCopy ? { customerCopy: true as const } : {}),
     startedAt: v.startedAt,
     ...(v.result
       ? { result: parseAttemptResult(v.result), completedAt: v.completedAt }

@@ -76,12 +76,18 @@ export class Cups {
     this.installedJobOptions(options);
     return options;
   }
-  private installedJobOptions(options: string): string[] {
+  private installedJobOptions(options: string, cutPages = false): string[] {
     const jobOptions: string[] = [];
     for (const [name, supported] of [
       ['PageType', ['0Variable', 'Variable0']],
       ['DocCutType', ['1PartialCutDoc', 'PartialCutDoc1']],
-      ['PageCutType', ['0NoCutPage', 'NoCutPage0']],
+      // A customer copy is its own page: cut between pages so it comes away on its own.
+      [
+        'PageCutType',
+        cutPages
+          ? ['1PartialCutPage', 'PartialCutPage1']
+          : ['0NoCutPage', 'NoCutPage0'],
+      ],
     ] as const) {
       const line = options
         .split('\n')
@@ -95,7 +101,9 @@ export class Cups {
       const value = supported.find((value) => choices.includes(value));
       if (!value)
         throw new Error(
-          'CUPS queue needs the Star TSP100 Cutter driver and variable-length/partial-cut options.',
+          name === 'PageCutType' && cutPages
+            ? 'This CUPS queue cannot cut between pages, so it cannot print a customer copy. Print without one.'
+            : 'CUPS queue needs the Star TSP100 Cutter driver and variable-length/partial-cut options.',
         );
       jobOptions.push('-o', `${name}=${value}`);
     }
@@ -122,13 +130,14 @@ export class Cups {
 
   async prepare(
     heightMm: number,
+    cutPages = false,
   ): Promise<{ media: string; heightMm: number; jobOptions: string[] }> {
     if (!Number.isFinite(heightMm) || heightMm <= 0 || heightMm > 2000)
       throw new Error(
         'No suitable receipt size: height must be within 2000 mm.',
       );
     const options = await this.check();
-    const jobOptions = this.installedJobOptions(options);
+    const jobOptions = this.installedJobOptions(options, cutPages);
     if (
       (
         await this.run('lpstat', ['-h', 'localhost:631', '-o', this.queue])

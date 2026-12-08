@@ -1,6 +1,13 @@
-import { tacosByProtein, totalTacos, type OrderTicket } from './ticket';
+import {
+  tacosByProtein,
+  toppingNote,
+  totalTacos,
+  type OrderTicket,
+} from './ticket';
 
-export const maxTicketLines = 240;
+export const maxTicketLines = 300;
+/** Printed under a taco that keeps every topping; exceptions print in English. */
+export const defaultToppings = 'CON TODO';
 export const maxReceiptHeightMm = 2000;
 export const receiptWidth = 576;
 export const pixelsPerMm = 8; // 72 mm printable width on an 80 mm roll.
@@ -113,16 +120,21 @@ export function formatTicket(
       'body',
       multi ? '    ' : '',
     );
-    plate.lines.forEach((line) =>
-      add(`${line.quantity} x ${line.protein}`, 'body', multi ? '    ' : ''),
-    );
+    plate.lines.forEach((line) => {
+      const note = toppingNote(line.without).toUpperCase() || defaultToppings;
+      add(
+        `${line.quantity} x ${line.protein} - ${note}`,
+        'body',
+        multi ? '    ' : '',
+      );
+    });
     rule(i === ticket.plates.length - 1 ? '=' : '-');
   });
   add('END OF TICKET', 'end');
   add(`Ticket ID: ${ticket.id}`);
   if (lines.length > maxTicketLines)
     throw new Error(
-      'Ticket exceeds the 240-line length limit. Remove a taco line or plate before printing.',
+      'Ticket exceeds the 300-line length limit. Remove a taco line or plate before printing.',
     );
   return Object.freeze(lines.map((line) => Object.freeze(line)));
 }
@@ -168,13 +180,9 @@ export interface PrepTicketLayout {
   readonly heightMm: number;
 }
 
-/** Absolute geometry shared by raster HTML and PDF. No DOM, font lookup or transport. */
-export function prepTicketLayout(
-  ticket: OrderTicket,
-  reprint = false,
-): PrepTicketLayout {
+/** Node builders in receipt pixels, shared by every receipt layout. */
+function canvas() {
   const nodes: ReceiptNode[] = [];
-  let y = 28;
   const box = (
     x: number,
     top: number,
@@ -221,6 +229,28 @@ export function prepTicketLayout(
     );
     return lines.length * height;
   };
+  const done = (y: number): PrepTicketLayout => {
+    const heightMm = Math.ceil(y / pixelsPerMm);
+    if (heightMm > maxReceiptHeightMm)
+      throw new Error(
+        'Ticket exceeds the 2000 mm receipt length limit. Remove a taco line or plate before printing.',
+      );
+    return Object.freeze({
+      nodes: Object.freeze(nodes.map((node) => Object.freeze(node))),
+      height: heightMm * pixelsPerMm,
+      heightMm,
+    });
+  };
+  return { box, rule, text, done };
+}
+
+/** Absolute geometry shared by raster HTML and PDF. No DOM, font lookup or transport. */
+export function prepTicketLayout(
+  ticket: OrderTicket,
+  reprint = false,
+): PrepTicketLayout {
+  const { box, rule, text, done } = canvas();
+  let y = 28;
   if (reprint) {
     box(24, y, 528, 106, true, 0);
     text('REPRINT', 42, y + 10, 492, 44, 50, 'center', true);
@@ -288,17 +318,31 @@ export function prepTicketLayout(
       box(24, y, 72, 58, true, 0);
       text(String(line.quantity), 24, y + 3, 72, 46, 52, 'center', true);
       const protein = line.protein.toUpperCase();
-      y += Math.max(
-        58,
-        text(
-          protein,
-          110,
-          y + 4,
-          442,
-          Math.min(44, 442 / (Array.from(protein).length * 0.65)),
-          50,
-        ),
+      const used = text(
+        protein,
+        110,
+        y + 4,
+        442,
+        Math.min(44, 442 / (Array.from(protein).length * 0.65)),
+        50,
       );
+      // Every line states its toppings; exceptions are larger and bold so
+      // they stand out from the default.
+      const note = toppingNote(line.without).toUpperCase();
+      const noted = note
+        ? text(note, 110, y + 4 + used, 442, 30, 38)
+        : text(
+            defaultToppings,
+            110,
+            y + 4 + used,
+            442,
+            24,
+            32,
+            'left',
+            false,
+            false,
+          );
+      y += Math.max(58, used + noted + 4);
       y += 14;
     });
     y += 10;
@@ -322,16 +366,59 @@ export function prepTicketLayout(
       false,
       false,
     ) + 46;
-  const heightMm = Math.ceil(y / pixelsPerMm);
-  if (heightMm > maxReceiptHeightMm)
-    throw new Error(
-      'Ticket exceeds the 2000 mm receipt length limit. Remove a taco line or plate before printing.',
-    );
-  return Object.freeze({
-    nodes: Object.freeze(nodes.map((node) => Object.freeze(node))),
-    height: heightMm * pixelsPerMm,
-    heightMm,
-  });
+  return done(y);
+}
+
+/**
+ * The slip a customer keeps: who and which order, never the build. It prints
+ * just before the prep ticket in the same job. A second slip can't cause a
+ * second build, so it needs no reprint banner.
+ */
+export function customerCopyLayout(ticket: OrderTicket): PrepTicketLayout {
+  const { box, text, done } = canvas();
+  let y = 28;
+  y += text('MADRES TACO SHOP', 24, y, 528, 26, 34, 'center') + 10;
+  text('CUSTOMER COPY', 24, y, 190, 20, 26);
+  text(localTicketTime(ticket.createdAt), 214, y, 338, 18, 26, 'right');
+  y += 32;
+  const referenceSize = Math.min(
+    156,
+    528 / (Array.from(`#${ticket.reference}`).length * 0.65),
+  );
+  text(`#${ticket.reference}`, 24, y, 528, referenceSize, 172, 'center');
+  y += 172;
+  if (ticket.customerName)
+    y += text(ticket.displayName.toUpperCase(), 24, y, 528, 54, 64, 'center');
+  y += 18;
+  box(24, y, 528, 60);
+  text(
+    [
+      tacos(totalTacos(ticket.plates)),
+      ...(ticket.plates.length > 1
+        ? [plural(ticket.plates.length, 'PLATE')]
+        : []),
+    ].join(' · '),
+    38,
+    y + 12,
+    500,
+    26,
+    36,
+    'center',
+  );
+  y += 84;
+  y +=
+    text(
+      'Keep this slip to pick up your order',
+      24,
+      y,
+      528,
+      20,
+      28,
+      'center',
+      false,
+      false,
+    ) + 46;
+  return done(y);
 }
 
 /** Reserve the warning space so every accepted ticket can also be reprinted. */
@@ -339,4 +426,5 @@ export function assertPrintable(ticket: OrderTicket): void {
   formatTicket(ticket, true);
   formatTicket(ticket, true, 36);
   prepTicketLayout(ticket, true);
+  customerCopyLayout(ticket);
 }

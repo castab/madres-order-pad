@@ -4,6 +4,32 @@ A dated log of automated check results and owner-reported hardware evidence, **n
 
 Fiona's Order Pad's own log, from before the fork, stays in that repository. Its hardware results are about the same station and printer, not about Madres tickets.
 
+## Customer copy prints first (uncommitted) — 2026-12-08
+
+The customer slip is now the first page of the job and the prep ticket the second (`receiptPages`). `PageCutType=PartialCutPage` still cuts between them. `npm run check`: 0 errors and 0 warnings; `npm run lint`, `npm run build` and `npm run build:printer`: passed; `npx playwright test`: 190 passed; `npm test`: 338 passed, with the same 85 Windows-only failures. The Postgres suites weren't rerun, because nothing they cover changed. Still not verified on paper: checklist item 8 in [linux-printing.md](linux-printing.md), now including that the slip comes away with a light pull.
+
+## Order input, toppings and customer copy (uncommitted) — 2026-12-07
+
+Working-tree changes on Windows, not yet committed or released:
+
+- **Taps:** each protein tap adds one taco, and lines have −/+ steppers.
+- **Toppings:** per-taco toppings left off (`without`) print in bold English (`NO ONION`, `PLAIN`) or as a small `CON TODO`, and reset after each tap.
+- **Customer name:** the field moved to the end of the form and capitalizes its first letter.
+- **Customer copy:** an optional slip, saved as `customerCopy` with the attempt, prints as a second page of the same job with `PageCutType=PartialCutPage`.
+- **Text cap:** the ticket's text limit rose to 300 lines.
+
+Automated results:
+
+- `npm run check`: 0 errors and 0 warnings.
+- `npm run lint`: passed.
+- `npm run build` and `npm run build:printer`: passed.
+- `npx playwright test`: 190 passed.
+- `npm test`: 338 passed, and 85 failed in `admin-http.test.ts` and `ops/updater.test.ts`. Those two suites need Unix sockets, which Windows lacks, and fail the same way without these changes.
+- `npm run test:postgres`: 44 passed against a throwaway `postgres:18` (18.4) container. That includes the new test that a dispatch claim is refused unless its `customerCopy` matches the committed attempt.
+- `npm run test:postgres:volume`: passed.
+
+Not verified: any of this on paper. The topping notes and the customer copy need items 7 and 8 of the acceptance checklist in [linux-printing.md](linux-printing.md). For the customer copy, the open questions are whether the variable page length trims the blank space under the slip and whether the cuts are right.
+
 ## Owner report: printed on paper — 2026-12-07
 
 The owner reported that printing on paper was verified and successful on the station's Star TSP143IIIU with `v0.1.0-local.4` in CUPS mode, and that the app overall was a success. The report gave no detail on individual items of the acceptance checklist in [linux-printing.md](linux-printing.md), on reprints or access-code slips, or on printing back to back with Fiona's Order Pad, so those are not recorded here.

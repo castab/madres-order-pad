@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev --host 0.0.0.0",
+    "dev:mock": "vite dev --config vite.dev.config.ts",
     "build": "vite build",
     "build:printer": "vite build --config vite.printer.config.ts",
     "start:printer": "node --env-file-if-exists=.env build-printer/server.mjs",

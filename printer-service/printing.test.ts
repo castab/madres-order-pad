@@ -3,7 +3,13 @@ import { MemoryPrintJournal } from '../tests/helpers/station';
 import { sampleTicket } from '../src/lib/tickets/ticket';
 import { Cups, type Command } from './cups';
 import { parseRequest, Printing } from './printing';
-import { receiptLayout, receiptPdf } from './receipt';
+import {
+  receiptHeightMm,
+  receiptLayout,
+  receiptPages,
+  receiptPdf,
+} from './receipt';
+import { prepTicketLayout, type ReceiptNode } from '../src/lib/tickets/format';
 
 const ticket = sampleTicket('ticket-1', '2026-10-11T20:00:00.000Z');
 const request = { ticket, attemptId: 'attempt-1', reprint: false };
@@ -435,6 +441,82 @@ describe('Linux CUPS printing', () => {
       'short',
     );
     expect(ticket.id).toBe('ticket-1');
+  });
+  it('puts the customer copy first in the same job, cut between pages', async () => {
+    const pages = (pdf: Buffer) =>
+      pdf.toString('ascii').match(/\/Type \/Page\b/g)?.length;
+    // The slip comes out first, then the prep ticket (with any REPRINT banner).
+    const texts = (layout: { nodes: readonly ReceiptNode[] }) =>
+      layout.nodes.flatMap((n) => (n.kind === 'text' ? [n.text] : []));
+    const [slip, prep] = receiptPages(ticket, true, true).map(texts);
+    expect(slip).toContain('CUSTOMER COPY');
+    expect(prep).toContain('REPRINT');
+    expect(prep).toContain('PREP TICKET');
+    expect(receiptPages(ticket, false).map(texts)).toEqual([
+      texts(prepTicketLayout(ticket)),
+    ]);
+    const height = receiptHeightMm(ticket, false, true);
+    expect(height).toBe(receiptHeightMm(ticket, false));
+    expect(
+      pages(await receiptPdf(ticket, false, 'Courier', height, true)),
+    ).toBe(2);
+    expect(pages(await receiptPdf(ticket, false, 'Courier', height))).toBe(1);
+
+    const journal = new MemoryPrintJournal();
+    const run = runner();
+    const render = vi.fn<typeof receiptPdf>(async () =>
+      Buffer.from('%PDF-test'),
+    );
+    const printing = new Printing(
+      new Cups('OrderPad', run),
+      journal,
+      'Courier',
+      render,
+    );
+    const withCopy = { ...request, customerCopy: true as const };
+    expect((await printing.print(withCopy)).status).toBe('accepted');
+    expect(render.mock.calls[0][4]).toBe(true);
+    expect((await journal.get('attempt-1'))!.request).toEqual(withCopy);
+    const lp = run.mock.calls.filter(([program]) => program === 'lp');
+    expect(lp).toHaveLength(1);
+    expect(lp[0][1]).toContain('PageCutType=PartialCutPage1');
+    expect(lp[0][1]).toContain('DocCutType=PartialCutDoc1');
+    // Without a copy the job keeps its single-page cut options.
+    await printing.print({ ...request, attemptId: 'attempt-2' });
+    expect(render.mock.calls[1][4]).toBe(false);
+    expect(
+      run.mock.calls.filter(([program]) => program === 'lp')[1][1],
+    ).toContain('PageCutType=NoCutPage0');
+    // A request that differs from its saved dispatch is never printed.
+    expect(
+      (await printing.print({ ...request, customerCopy: true })).status,
+    ).toBe('accepted');
+    expect(
+      (await printing.print({ ...withCopy, attemptId: 'attempt-2' })).message,
+    ).toContain('different ticket content');
+    expect(() => parseRequest({ ...request, customerCopy: 'yes' })).toThrow();
+    expect(
+      parseRequest({ ...request, customerCopy: false }),
+    ).not.toHaveProperty('customerCopy');
+  });
+  it('refuses a customer copy, sending nothing, when the queue cannot cut between pages', async () => {
+    const run = runner();
+    const original = run.getMockImplementation()!;
+    run.mockImplementation((program, args, input) =>
+      program === 'lpoptions'
+        ? Promise.resolve(options.replace(' PartialCutPage1', ''))
+        : original(program, args, input),
+    );
+    const result = await new Printing(
+      new Cups('OrderPad', run),
+      new MemoryPrintJournal(),
+      'Courier',
+      async () => Buffer.from('%PDF-test'),
+    ).print({ ...request, customerCopy: true });
+    expect(result).toMatchObject({ status: 'failed' });
+    expect(result.message).toContain('customer copy');
+    expect(result.message).toContain('No job was submitted');
+    expect(run.mock.calls.some(([program]) => program === 'lp')).toBe(false);
   });
 });
 

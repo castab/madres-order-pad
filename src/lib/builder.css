@@ -195,42 +195,47 @@ legend {
 .saved-line {
   flex: 1;
   min-width: 0;
-  min-height: 56px;
-  padding: 8px 12px;
+  min-height: 60px;
+  padding: 8px 10px 8px 16px;
   border-radius: var(--radius-card);
   border: 2px solid transparent;
   background: var(--surface-card);
   color: var(--text-body);
   display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: space-between;
+  gap: 8px;
   text-align: left;
 }
-.saved-line.editing {
-  border-color: var(--luna-brown-900);
-  background: var(--luna-brown-700);
-  color: var(--talavera-white);
+.line-stepper {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.line-stepper .step-button {
+  width: 44px;
+  height: 44px;
+  font-size: 24px;
 }
 .line-count {
-  width: 28px;
-  height: 28px;
-  flex-shrink: 0;
-  border-radius: var(--radius-pill);
-  background: var(--barro-tan-50);
-  color: var(--luna-brown-900);
-  font-size: 13px;
+  min-width: 28px;
+  text-align: center;
+  color: var(--text-heading);
+  font-size: 18px;
   font-weight: 700;
-  display: grid;
-  place-items: center;
+  font-variant-numeric: tabular-nums;
 }
 .saved-copy {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 .saved-copy strong {
-  font-size: 15px;
+  overflow-wrap: anywhere;
+  font-size: 17px;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -239,13 +244,10 @@ legend {
   line-height: 1.35;
   color: var(--text-muted);
 }
-.editing .saved-copy > span {
-  color: var(--luna-brown-100);
-}
 .remove-line {
   width: 48px;
   flex-shrink: 0;
-  min-height: 56px;
+  min-height: 60px;
   border-radius: var(--radius-card);
   border: 1.5px solid var(--border-soft);
   background: transparent;
@@ -274,14 +276,6 @@ h1 {
   font-size: 22px;
   line-height: 1.2;
   letter-spacing: -0.015em;
-}
-.badge {
-  padding: 5px 10px;
-  border-radius: var(--radius-pill);
-  background: var(--barro-tan-50);
-  color: var(--luna-brown-900);
-  font-size: 12px;
-  font-weight: 600;
 }
 fieldset {
   border: 0;
@@ -339,10 +333,87 @@ legend > span {
   color: var(--talavera-white);
   font-weight: 600;
 }
+/* Each tap adds a taco, so the badge confirms the count on the active plate. */
 .protein {
+  position: relative;
   min-height: 64px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--luna-brown-300);
+  background: var(--surface-card);
+  color: var(--ink-700);
   font-size: 18px;
   font-weight: 600;
+  line-height: 1.2;
+  transition: transform 80ms ease-out;
+}
+.protein:active:not(:disabled) {
+  transform: scale(0.96);
+  background: var(--barro-tan-50);
+}
+.protein.added {
+  border: 2px solid var(--luna-brown-700);
+}
+.protein-count {
+  position: absolute;
+  top: -8px;
+  right: -4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--luna-brown-700);
+  color: var(--talavera-white);
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: grid;
+  place-items: center;
+}
+/* Toppings default to on; a left-off topping is the exception to notice. */
+.topping-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.toppings.changed legend > span {
+  color: var(--state-danger);
+  font-weight: 600;
+}
+.topping {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 15px;
+}
+.topping[aria-pressed='true'] {
+  border: 1.5px solid var(--luna-brown-300);
+  background: var(--barro-tan-50);
+  color: var(--luna-brown-900);
+  font-weight: 600;
+}
+.topping[aria-pressed='false'] {
+  border: 2px solid var(--state-danger);
+  background: var(--state-danger-tint);
+  color: var(--state-danger);
+  font-weight: 600;
+  text-decoration: line-through;
+}
+.topping-reset {
+  min-height: 48px;
+  border-radius: var(--radius-pill);
+  border: 1.5px dashed var(--luna-brown-300);
+  background: transparent;
+  color: var(--luna-brown-900);
+  font-size: 14px;
+  font-weight: 600;
+}
+.saved-copy .topping-note {
+  color: var(--state-danger);
+  font-size: 14px;
+  font-weight: 700;
 }
 .side {
   min-height: 48px;
@@ -379,19 +450,6 @@ legend > span {
   background: var(--brand);
   color: var(--text-on-inverse);
 }
-.quantity-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.quantity-count {
-  min-width: 56px;
-  text-align: center;
-  font-size: 32px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-heading);
-}
 .plate-strip {
   display: flex;
   flex-wrap: wrap;
@@ -415,6 +473,8 @@ legend > span {
   font-weight: 600;
 }
 .plate-add {
+  width: 100%;
+  min-height: 52px;
   border-style: dashed;
   background: transparent;
 }
@@ -477,18 +537,6 @@ legend > span {
 .plate-confirm > span {
   flex: 1 1 100%;
 }
-.move-line {
-  flex-shrink: 0;
-  max-width: 108px;
-  min-height: 56px;
-  padding: 0 8px;
-  border-radius: var(--radius-card);
-  border: 1.5px solid var(--border-soft);
-  background: var(--surface-card);
-  color: var(--text-body);
-  font: inherit;
-  font-size: 14px;
-}
 .builder-actions {
   flex-shrink: 0;
   padding: 10px 16px max(16px, env(safe-area-inset-bottom));
@@ -498,11 +546,6 @@ legend > span {
   background: var(--surface-card);
   border-top: 1px solid var(--border-soft);
   box-shadow: 0 -8px 20px color-mix(in oklch, var(--ink-900) 6%, transparent);
-}
-.line-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
 }
 .primary,
 .secondary,
@@ -630,6 +673,17 @@ legend > span {
   height: 20px;
   flex-shrink: 0;
   accent-color: var(--luna-brown-700);
+}
+.customer-copy {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text-heading);
+}
+.customer-copy small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
 }
 .recovery-actions {
   display: flex;

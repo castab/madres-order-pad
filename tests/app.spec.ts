@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page, type BrowserContext } from '@playwright/test';
 import type { OrderTicket, Plate } from '../src/lib/tickets/ticket';
 import { countTally } from '../src/lib/orders/tally';
@@ -9,11 +10,10 @@ type PrintRequest = {
   ticket: OrderTicket;
   attemptId: string;
   reprint: boolean;
+  customerCopy?: true;
 };
 const printButton = (page: Page) =>
   page.getByRole('button', { name: /^Print order/ });
-const addButton = (page: Page) =>
-  page.getByRole('button', { name: 'Add tacos', exact: true });
 const button = (page: Page, name: string) =>
   page.getByRole('button', { name, exact: true });
 const plate = (lines: [string, number][], sides: string[] = []): Plate => ({
@@ -27,19 +27,15 @@ async function openTools(page: Page) {
     await tools.click();
 }
 
-/** Picks a protein and quantity in the editor without saving the line. */
-async function chooseTacos(page: Page, protein = 'Asada', quantity = 1) {
-  await button(page, protein).click();
-  for (let n = 1; n < quantity; n++)
-    await button(page, 'One more taco').click();
-  await expect(page.getByLabel('Quantity', { exact: true })).toHaveText(
-    String(quantity),
-  );
-}
+/** Each protein tap adds one taco to the active plate. */
 async function addTacos(page: Page, protein = 'Asada', quantity = 1) {
-  await chooseTacos(page, protein, quantity);
-  await addButton(page).click();
+  for (let n = 0; n < quantity; n++) await button(page, protein).click();
 }
+/** The quantity shown on a saved line's stepper. */
+const lineCount = (page: Page, protein: string, where = '') =>
+  page
+    .getByRole('group', { name: `${protein}${where} quantity`, exact: true })
+    .locator('.line-count');
 async function readDraft(page: Page): Promise<OrderDraft> {
   return page.evaluate(
     async () => (await (await fetch('/api/station')).json()).draft,
@@ -89,6 +85,8 @@ async function mockUsb(page: Page | BrowserContext, pdfMode = false) {
     const saved = station.store.attempts.get(body.attemptId)!;
     expect(saved.id).toBe(body.attemptId);
     expect(saved.result).toBeUndefined();
+    // The customer copy choice was committed with the attempt before sending.
+    expect(saved.customerCopy).toBe(body.customerCopy);
     if (!body.reprint) {
       const draft = (await station.store.loadDraft())!;
       expect(draft.submittedTicketId).toBe(body.ticket.id);
@@ -111,7 +109,7 @@ async function mockUsb(page: Page | BrowserContext, pdfMode = false) {
   return { submitted, lockedDrafts, station, fail, menu: station.menu };
 }
 
-test('USB is automatic, Print includes the current line, and the next order is immediately ready', async ({
+test('USB is automatic, each protein tap adds a taco, and the next order is immediately ready', async ({
   page,
 }) => {
   const { submitted } = await mockUsb(page);
@@ -120,15 +118,19 @@ test('USB is automatic, Print includes the current line, and the next order is i
   await expect(button(page, 'Reprint last order')).toBeDisabled();
   await expect(page.getByRole('combobox')).toHaveCount(0);
   await expect(page.getByText('Server setup', { exact: true })).toBeHidden();
-  await expect(page.getByLabel('Quantity', { exact: true })).toHaveText('1');
-  await expect(button(page, 'Asada')).toHaveAttribute('aria-pressed', 'false');
-  await expect(button(page, 'One fewer taco')).toBeDisabled();
+  await expect(button(page, 'Asada')).not.toHaveAttribute('aria-pressed');
   await page
     .getByLabel('Customer name (optional)')
     .pressSequentially('  María & Pat  ');
-  await chooseTacos(page, 'Chorizo', 3);
+  await addTacos(page, 'Chorizo', 3);
   await button(page, 'Grilled onions').click();
-  await expect(page.getByRole('list', { name: 'Order tacos' })).toHaveCount(0);
+  await expect(
+    page.getByRole('list', { name: 'Order tacos' }).getByRole('listitem'),
+  ).toHaveCount(1);
+  await expect(lineCount(page, 'Chorizo')).toHaveText('3');
+  await expect(button(page, 'Chorizo').locator('.protein-count')).toHaveText(
+    '3',
+  );
   await expect(printButton(page)).toHaveText('Print order · 3 tacos');
   await expect(page.getByLabel('Preparation ticket preview')).toBeHidden();
   await openTools(page);
@@ -145,15 +147,13 @@ test('USB is automatic, Print includes the current line, and the next order is i
   await expect(page.getByLabel('Customer name (optional)')).toHaveValue('');
   await expect(page.getByLabel('Customer name (optional)')).toBeEnabled();
   await expect(page.getByRole('list', { name: 'Order tacos' })).toHaveCount(0);
-  await expect(button(page, 'Chorizo')).toHaveAttribute(
-    'aria-pressed',
-    'false',
+  await expect(button(page, 'Chorizo').locator('.protein-count')).toHaveCount(
+    0,
   );
   await expect(button(page, 'Grilled onions')).toHaveAttribute(
     'aria-pressed',
     'false',
   );
-  await expect(page.getByLabel('Quantity', { exact: true })).toHaveText('1');
   await expect(printButton(page)).toBeDisabled();
   expect(submitted).toHaveLength(1);
   expect(submitted[0].ticket.reference).toBe('0001');
@@ -203,15 +203,13 @@ test('builds plates with their own sides on one ticket and reprints the exact or
     'false',
   );
   await addTacos(page, 'Adobada', 1);
-  await chooseTacos(page, 'Chorizo', 2);
+  await addTacos(page, 'Chorizo', 2);
   await button(page, 'Grilled peppers').click();
   await button(page, 'Grilled onions').click();
   await expect(page.getByLabel('Tacos in this order')).toHaveText(
     '5 tacos · 2 plates',
   );
-  await expect(page.getByRole('list', { name: 'Plate 1 tacos' })).toHaveText(
-    /2\s*Asada/,
-  );
+  await expect(lineCount(page, 'Asada', ' on plate 1')).toHaveText('2');
   await expect(page.locator('.plate-heading').nth(1)).toContainText(
     'Grilled onions + Grilled peppers',
   );
@@ -233,7 +231,7 @@ test('builds plates with their own sides on one ticket and reprints the exact or
   await expect(page.getByLabel('Print notification')).toContainText(
     '5 tacos · 2 plates',
   );
-  // The pending Chorizo line joins plate 2, where it was being built.
+  // Lines print in menu order, whatever order they were tapped in.
   expect(submitted[0].ticket.plates).toEqual([
     plate([['Asada', 2]], ['Grilled onions']),
     plate(
@@ -274,7 +272,7 @@ test('the tally shows totals first, breaks them down on tap, and counts today wi
   );
   await expect(page.getByLabel('Tacos sent today')).toHaveText('0 sent');
   await addTacos(page, 'Chorizo', 2);
-  await chooseTacos(page, 'Asada', 3);
+  await addTacos(page, 'Asada', 3);
   await expect(page.getByLabel('Tacos in this order')).toHaveText('5 tacos');
   await expect(order).toHaveAttribute('aria-expanded', 'false');
   await order.click();
@@ -323,7 +321,7 @@ test('an unavailable station tally shows a dash and never blocks ordering', asyn
   await expect(
     page.getByRole('region', { name: 'Today by protein' }),
   ).toContainText('Today’s tally is unavailable right now.');
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   await expect(page.getByLabel('Print notification')).toContainText(
     'Order #0001 sent to the printer',
@@ -340,22 +338,27 @@ test('the same protein merges on one plate, and quantities stay between 1 and 50
   await addTacos(page, 'Asada', 3);
   const lines = page.getByRole('list', { name: 'Order tacos' });
   await expect(lines.getByRole('listitem')).toHaveCount(1);
-  await expect(button(page, 'Edit 5 Asada')).toBeVisible();
+  await expect(lineCount(page, 'Asada')).toHaveText('5');
   await expect(page.getByText('1 of 30 lines', { exact: true })).toBeVisible();
-  await chooseTacos(page, 'Chicken');
-  await expect(button(page, 'One fewer taco')).toBeDisabled();
-  await button(page, 'One more taco').click();
-  await expect(button(page, 'One fewer taco')).toBeEnabled();
-  await button(page, 'One fewer taco').click();
-  await expect(page.getByLabel('Quantity', { exact: true })).toHaveText('1');
+  await addTacos(page, 'Chicken');
+  // Steppers on the line never go below one; the trash button removes it.
+  await expect(button(page, 'One fewer Chicken')).toBeDisabled();
+  await button(page, 'One more Chicken').click();
+  await expect(lineCount(page, 'Chicken')).toHaveText('2');
+  await expect(button(page, 'One fewer Chicken')).toBeEnabled();
+  await button(page, 'One fewer Chicken').click();
+  await expect(lineCount(page, 'Chicken')).toHaveText('1');
+  await expect(button(page, 'One fewer Chicken')).toBeDisabled();
   await page.evaluate(() => {
     const more = [...document.querySelectorAll('button')].find(
-      (b) => b.getAttribute('aria-label') === 'One more taco',
+      (b) => b.getAttribute('aria-label') === 'One more Chicken',
     )!;
     for (let n = 0; n < 60; n++) more.click();
   });
-  await expect(page.getByLabel('Quantity', { exact: true })).toHaveText('50');
-  await expect(button(page, 'One more taco')).toBeDisabled();
+  await expect(lineCount(page, 'Chicken')).toHaveText('50');
+  await expect(button(page, 'One more Chicken')).toBeDisabled();
+  await expect(button(page, 'Chicken')).toBeDisabled();
+  await expect(button(page, 'Asada')).toBeEnabled();
   await printButton(page).click();
   await expect(page.getByLabel('Print notification')).toContainText('sent');
   expect(submitted[0].ticket.plates).toEqual([
@@ -378,7 +381,7 @@ test('orders work without any browser persistence APIs', async ({ page }) => {
   });
   await page.goto('/');
   await page.getByLabel('Customer name (optional)').fill('Server draft');
-  await chooseTacos(page);
+  await addTacos(page);
   await expect
     .poll(async () => (await readDraft(page)).name)
     .toBe('Server draft');
@@ -413,7 +416,7 @@ test('tools preserve the draft, show the queue and support keyboard disclosure',
     });
   });
   await page.goto('/');
-  await chooseTacos(page, 'Chicken', 2);
+  await addTacos(page, 'Chicken', 2);
   await button(page, 'Grilled peppers').click();
   await page.getByLabel('Customer name (optional)').fill('Alex');
   const tools = button(page, 'Order tools');
@@ -432,39 +435,35 @@ test('tools preserve the draft, show the queue and support keyboard disclosure',
   await expect(tools).toBeFocused();
   await expect(tools).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByLabel('Customer name (optional)')).toHaveValue('Alex');
-  await expect(button(page, 'Chicken')).toHaveAttribute('aria-pressed', 'true');
+  await expect(lineCount(page, 'Chicken')).toHaveText('2');
   await expect(button(page, 'Grilled peppers')).toHaveAttribute(
     'aria-pressed',
     'true',
   );
-  await expect(page.getByLabel('Quantity', { exact: true })).toHaveText('2');
   await expect(printButton(page)).toBeEnabled();
 });
 
-test('edits replace rather than duplicate, and a half-built line blocks printing until cleared', async ({
+test('line steppers and removals update the order, the tally and the protein badges', async ({
   page,
 }) => {
   const { submitted } = await mockUsb(page);
   await page.goto('/');
+  await expect(
+    page.getByRole('heading', { name: 'Tacos on this order', exact: true }),
+  ).toHaveCount(0);
   await addTacos(page, 'Asada');
-  await addTacos(page, 'Chorizo');
-  await button(page, 'One more taco').click();
-  await expect(printButton(page)).toBeDisabled();
-  await expect(page.getByRole('status')).toContainText(
-    'To add tacos: choose a protein.',
+  await addTacos(page, 'Chicken', 2);
+  await addTacos(page, 'Adobada');
+  await expect(page.getByLabel('Tacos in this order')).toHaveText('4 tacos');
+  await button(page, 'One more Asada').click();
+  await expect(page.getByLabel('Tacos in this order')).toHaveText('5 tacos');
+  await expect(button(page, 'Asada').locator('.protein-count')).toHaveText('2');
+  await button(page, 'One fewer Chicken').click();
+  await expect(printButton(page)).toHaveText('Print order · 4 tacos');
+  await button(page, 'Remove Adobada').click();
+  await expect(button(page, 'Adobada').locator('.protein-count')).toHaveCount(
+    0,
   );
-  await button(page, 'Clear').click();
-  await expect(printButton(page)).toBeEnabled();
-  await button(page, 'Edit 1 Chorizo').click();
-  await expect(page.getByRole('heading', { name: 'Edit tacos' })).toBeVisible();
-  await expect(button(page, 'Edit 1 Chorizo')).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  await expect(button(page, 'Save line')).toBeDisabled();
-  await button(page, 'Adobada').click();
-  await button(page, 'One more taco').click();
-  await button(page, 'Save line').click();
   await expect(
     page.getByRole('list', { name: 'Order tacos' }).getByRole('listitem'),
   ).toHaveCount(2);
@@ -474,80 +473,193 @@ test('edits replace rather than duplicate, and a half-built line blocks printing
   );
   expect(submitted[0].ticket.plates).toEqual([
     plate([
-      ['Asada', 1],
-      ['Adobada', 2],
+      ['Asada', 2],
+      ['Chicken', 1],
     ]),
   ]);
-});
-
-test('saved lines protect a started new line, switch edits, cancel changes and track removals', async ({
-  page,
-}) => {
-  await mockUsb(page);
-  await page.goto('/');
+  await addTacos(page, 'Chorizo');
+  await button(page, 'Remove Chorizo').click();
   await expect(
     page.getByRole('heading', { name: 'Tacos on this order', exact: true }),
   ).toHaveCount(0);
-  await addTacos(page, 'Asada');
-  await addTacos(page, 'Chicken', 2);
-  await chooseTacos(page, 'Adobada');
-  // A half-built new line is never lost by tapping a saved one.
-  await button(page, 'Edit 1 Asada').click();
-  expect((await readDraft(page)).editing).toBeUndefined();
-  await expect(button(page, 'Adobada')).toHaveAttribute('aria-pressed', 'true');
-  await button(page, 'Clear').click();
-  await button(page, 'Edit 1 Asada').click();
-  await expect(button(page, 'Save line')).toBeDisabled();
-  await expect(printButton(page)).toHaveText('Print order · 3 tacos');
-  await button(page, 'One more taco').click();
-  await expect(button(page, 'Save line')).toBeEnabled();
-  await expect(page.getByLabel('Tacos in this order')).toHaveText('4 tacos');
-  await button(page, 'Edit 2 Chicken').click();
-  await expect(page.getByLabel('Quantity', { exact: true })).toHaveText('2');
-  await expect(button(page, 'Edit 2 Chicken')).toContainText('Editing now');
-  await button(page, 'One more taco').click();
-  await button(page, 'Cancel edit').click();
-  await expect(button(page, 'Edit 2 Chicken')).toContainText('2 tacos');
-  await button(page, 'Edit 2 Chicken').click();
-  await button(page, 'Remove Asada').click();
-  await expect(button(page, 'Edit 2 Chicken')).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  await button(page, 'Remove Chicken').click();
-  await expect(
-    page.getByRole('heading', { name: 'Tacos on this order', exact: true }),
-  ).toHaveCount(0);
-  await expect(button(page, 'Clear')).toBeDisabled();
+  await expect(printButton(page)).toBeDisabled();
 });
 
-test('plates can be removed after confirming, and lines move between plates', async ({
+test('toppings left off apply to the next tap only, split lines, print as exceptions and reset for the next order', async ({
   page,
 }) => {
   const { submitted } = await mockUsb(page);
   await page.goto('/');
+  const onion = button(page, 'Onion');
+  const allOn = async () => {
+    await expect(onion).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByText('Every taco gets all three')).toBeVisible();
+    await expect(button(page, 'All toppings')).toBeDisabled();
+  };
+  await allOn();
   await addTacos(page, 'Asada', 2);
-  await button(page, '+ New plate').click();
-  await button(page, 'Grilled peppers').click();
-  await addTacos(page, 'Chorizo', 1);
-  await addTacos(page, 'Asada', 1);
-  await page
-    .getByLabel('Move Chorizo on plate 2 to another plate')
-    .selectOption('0');
-  await expect(page.getByRole('list', { name: 'Plate 1 tacos' })).toContainText(
-    'Chorizo',
+  await onion.click();
+  await expect(onion).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByText('Next taco: no onion')).toBeVisible();
+  // All toppings undoes a selection before it is used.
+  await button(page, 'All toppings').click();
+  await allOn();
+  await onion.click();
+  await addTacos(page, 'Asada');
+  await expect(lineCount(page, 'Asada')).toHaveText('2');
+  await expect(lineCount(page, 'Asada, no onion')).toHaveText('1');
+  // The exception was for that one taco: the next starts with everything.
+  await allOn();
+  // The badge counts every Asada on the plate, whatever its toppings.
+  await expect(button(page, 'Asada').locator('.protein-count')).toHaveText('3');
+  await button(page, 'Cilantro').click();
+  await button(page, 'Cabbage').click();
+  await onion.click();
+  await expect(page.getByText('Next taco: plain')).toBeVisible();
+  await addTacos(page, 'Chicken');
+  await expect(lineCount(page, 'Chicken, plain')).toHaveText('1');
+  await allOn();
+  await addTacos(page, 'Asada');
+  await expect(lineCount(page, 'Asada')).toHaveText('3');
+  // More of the same exception come from its line’s stepper.
+  await button(page, 'One more Asada, no onion').click();
+  await expect(page.getByLabel('Tacos in this order')).toHaveText('6 tacos');
+  await openTools(page);
+  await page.getByText('Ticket preview', { exact: true }).click();
+  const preview = page.getByLabel('Preparation ticket preview');
+  await expect(preview).toContainText('3 x Asada');
+  await expect(preview).toContainText('2 x Asada - NO ONION');
+  await expect(preview).toContainText('1 x Chicken - PLAIN');
+  await onion.click();
+  await printButton(page).click();
+  await expect(page.getByLabel('Print notification')).toContainText(
+    'Order #0001 sent',
   );
-  await page
-    .getByLabel('Move Asada on plate 1 to another plate')
-    .selectOption('1');
-  // Moving merges with the same protein on the destination plate.
-  await expect(button(page, 'Edit 3 Asada on plate 2')).toBeVisible();
+  expect(submitted[0].ticket.plates).toEqual([
+    {
+      lines: [
+        { protein: 'Asada', quantity: 3 },
+        { protein: 'Asada', quantity: 2, without: ['Onion'] },
+        {
+          protein: 'Chicken',
+          quantity: 1,
+          without: ['Cilantro', 'Cabbage', 'Onion'],
+        },
+      ],
+      sides: [],
+    },
+  ]);
+  // A new order starts over with every topping.
+  await expect(onion).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'All toppings')).toBeDisabled();
+});
+
+test('a customer copy prints only when checked at print time, then clears', async ({
+  page,
+}) => {
+  const { submitted } = await mockUsb(page);
+  await page.goto('/');
+  const copy = page.getByRole('checkbox', { name: /^Customer copy/ });
+  await expect(copy).not.toBeChecked();
+  await expect(copy).toHaveAccessibleDescription(
+    'Also prints a slip with the order number and name',
+  );
+  await addTacos(page);
+  await printButton(page).click();
+  const toast = page.getByLabel('Print notification');
+  await expect(toast).toContainText('Order #0001 sent to the printer');
+  await expect(toast).not.toContainText('customer copy');
+  expect(submitted[0]).not.toHaveProperty('customerCopy');
+
+  await addTacos(page, 'Chicken');
+  await copy.check();
+  await printButton(page).click();
+  await expect(toast).toContainText(
+    'Order #0002 sent to the printer with a customer copy',
+  );
+  expect(submitted[1].customerCopy).toBe(true);
+  // The choice applies to one print: the next order starts unchecked.
+  await expect(copy).not.toBeChecked();
+
+  // A reprint asks again, so a lost slip can be replaced on purpose.
+  await copy.check();
+  await button(page, 'Reprint last order').click();
+  await expect(toast).toContainText(
+    'Reprint of #0002 sent with a customer copy',
+  );
+  expect(submitted[2]).toMatchObject({ reprint: true, customerCopy: true });
+  await expect(copy).not.toBeChecked();
+  await openTools(page);
+  await page.getByText('Print attempts (2)', { exact: true }).click();
+  await expect(
+    page.getByText('REPRINT · Server USB · Customer copy', { exact: true }),
+  ).toBeVisible();
+});
+
+test('a line left in the editor by an older draft is kept when the next protein is tapped', async ({
+  page,
+}) => {
+  const { station, submitted } = await mockUsb(page);
+  await page.goto('/');
+  await expect(page.getByLabel('Customer name (optional)')).toBeEnabled();
+  await station.store.saveDraft({
+    ...(await readDraft(page)),
+    editor: { protein: 'Chicken', quantity: 3 },
+  });
+  await page.reload();
+  await expect(printButton(page)).toHaveText('Print order · 3 tacos');
+  await addTacos(page, 'Asada');
+  await expect(lineCount(page, 'Chicken')).toHaveText('3');
+  await expect(lineCount(page, 'Asada')).toHaveText('1');
+  await printButton(page).click();
+  await expect.poll(() => submitted.length).toBe(1);
+  expect(submitted[0].ticket.plates).toEqual([
+    plate([
+      ['Asada', 1],
+      ['Chicken', 3],
+    ]),
+  ]);
+});
+
+test('plates can be removed after confirming, and New plate sits under the proteins', async ({
+  page,
+}) => {
+  const { submitted } = await mockUsb(page);
+  await page.goto('/');
+  // One plate shows no plate tabs, only + New plate below the proteins.
+  await expect(button(page, '+ New plate')).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Plates' })).toHaveCount(0);
+  // Top to bottom: proteins, then sides, then + New plate.
+  const below = await page.evaluate(() => {
+    const order = ['.protein-grid', '.side-grid', '.plate-add'].map(
+      (selector) => document.querySelector(selector)!,
+    );
+    return order.every(
+      (el, i) =>
+        i === 0 ||
+        (el.getBoundingClientRect().top >=
+          order[i - 1].getBoundingClientRect().bottom &&
+          !!(
+            order[i - 1].compareDocumentPosition(el) &
+            Node.DOCUMENT_POSITION_FOLLOWING
+          )),
+    );
+  });
+  expect(below).toBe(true);
+  await addTacos(page, 'Chorizo');
+  await button(page, '+ New plate').click();
+  await expect(page.getByRole('group', { name: 'Plates' })).toBeVisible();
+  await button(page, 'Grilled peppers').click();
+  await addTacos(page, 'Asada', 3);
+  // Lines have no Move menu; a line goes to another plate by re-adding it.
+  await expect(page.getByRole('combobox')).toHaveCount(0);
+  await expect(lineCount(page, 'Asada', ' on plate 2')).toHaveText('3');
   await button(page, 'Remove plate 2').click();
   await expect(page.getByRole('alert')).toContainText(
     'Remove plate 2 and its 3 tacos?',
   );
   await button(page, 'Keep').click();
-  await expect(button(page, 'Edit 3 Asada on plate 2')).toBeVisible();
+  await expect(lineCount(page, 'Asada', ' on plate 2')).toHaveText('3');
   await button(page, 'Remove plate 2').click();
   await button(page, 'Remove plate').click();
   await expect(page.getByRole('list', { name: 'Order tacos' })).toContainText(
@@ -576,7 +688,7 @@ test('New order in tools clears an active draft', async ({ page }) => {
   await button(page, 'New order').click();
   await expect(page.getByRole('list', { name: /tacos$/ })).toHaveCount(0);
   await expect(page.getByLabel('Tacos in this order')).toHaveText('0 tacos');
-  await expect(button(page, 'Asada')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.protein-count')).toHaveCount(0);
 });
 
 test('reprints preserve original identity while a different incomplete draft is in progress', async ({
@@ -585,13 +697,13 @@ test('reprints preserve original identity while a different incomplete draft is 
   const { submitted } = await mockUsb(page);
   await page.goto('/');
   await page.getByLabel('Customer name (optional)').fill('First customer');
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   await expect(page.getByLabel('Print notification')).toContainText(
     'sent to the printer',
   );
   await page.getByLabel('Customer name (optional)').fill('Next customer');
-  await button(page, 'One more taco').click();
+  await addTacos(page, 'Chicken', 2);
   await button(page, 'Grilled onions').click();
   await button(page, 'Reprint last order').click();
   await expect(page.getByLabel('Print notification')).toContainText(
@@ -604,7 +716,7 @@ test('reprints preserve original identity while a different incomplete draft is 
   await expect(page.getByLabel('Customer name (optional)')).toHaveValue(
     'Next customer',
   );
-  await expect(page.getByLabel('Quantity', { exact: true })).toHaveText('2');
+  await expect(lineCount(page, 'Chicken')).toHaveText('2');
   await openTools(page);
   await page.getByText('View last receipt', { exact: true }).click();
   await expect(page.getByLabel('Last submitted ticket preview')).toContainText(
@@ -631,7 +743,6 @@ test('incomplete drafts reload, and a blank name prints as the order number thro
   await page.goto('/');
   await page.getByLabel('Customer name (optional)').fill('   ');
   await button(page, 'Grilled onions').click();
-  await button(page, 'One more taco').click();
   await expect
     .poll(async () => (await readDraft(page)).plates[0].sides)
     .toEqual(['Grilled onions']);
@@ -642,13 +753,12 @@ test('incomplete drafts reload, and a blank name prints as the order number thro
     'aria-expanded',
     'false',
   );
-  await expect(page.getByLabel('Quantity', { exact: true })).toHaveText('2');
   await expect(button(page, 'Grilled onions')).toHaveAttribute(
     'aria-pressed',
     'true',
   );
   await expect(printButton(page)).toBeDisabled();
-  await button(page, 'Chicken').click();
+  await addTacos(page, 'Chicken', 2);
   await printButton(page).click();
   const toast = page.getByLabel('Print notification');
   await expect(toast).toContainText('Order #0001 sent to the printer');
@@ -678,7 +788,7 @@ test('unavailable USB service blocks printing and manual check restores readines
     }),
   );
   await page.goto('/');
-  await chooseTacos(page);
+  await addTacos(page);
   await expect(printButton(page)).toBeDisabled();
   await expect(page.getByRole('alert')).toContainText('Service unavailable');
   ready = true;
@@ -716,7 +826,7 @@ test('failed submissions retain their receipt until a deliberate successful repr
   });
   await page.goto('/');
   await page.getByLabel('Customer name (optional)').fill('Keep this order');
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   await expect(page.getByLabel('Print recovery')).toContainText(
     'Order submission failed',
@@ -749,7 +859,7 @@ test('lost responses never retry, remain unknown on reload and require acknowled
     return route.abort();
   });
   await page.goto('/');
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   await expect(page.getByLabel('Print recovery')).toContainText(
     'Outcome unknown',
@@ -766,7 +876,7 @@ test('lost responses never retry, remain unknown on reload and require acknowled
     .check();
   await openTools(page);
   await button(page, 'New order').click();
-  await chooseTacos(page, 'Chorizo');
+  await addTacos(page, 'Chorizo');
   await expect(printButton(page)).toBeEnabled();
   // The acknowledgment also survives tools disclosure in this session.
   await openTools(page);
@@ -795,7 +905,7 @@ test('pending requests block repeated taps and tools disclosure preserve the run
     });
   });
   await page.goto('/');
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   await expect(button(page, 'Submitting…')).toBeDisabled();
   await openTools(page);
@@ -823,7 +933,7 @@ test('reload during a request recovers an unknown locked order without another s
     await route.abort();
   });
   await page.goto('/');
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   await expect(page.getByRole('status')).toContainText('Submitting');
   await expect.poll(() => sends).toBe(1);
@@ -900,9 +1010,9 @@ test('cached app assets cannot recover orders without the required database', as
 }) => {
   const { fail, submitted } = await mockUsb(page);
   await page.goto('/');
-  await chooseTacos(page, 'Chorizo');
+  await addTacos(page, 'Chorizo');
   await expect
-    .poll(async () => (await readDraft(page)).editor.protein)
+    .poll(async () => (await readDraft(page)).plates[0].lines[0]?.protein)
     .toBe('Chorizo');
   await openTools(page);
   await page.getByText('Connection and database', { exact: true }).click();
@@ -917,7 +1027,7 @@ test('cached app assets cannot recover orders without the required database', as
   expect(submitted).toHaveLength(0);
   fail(false);
   await page.reload();
-  await expect(button(page, 'Chorizo')).toHaveAttribute('aria-pressed', 'true');
+  await expect(lineCount(page, 'Chorizo')).toHaveText('1');
 });
 
 test('a database outage during editing blocks order work until it reconnects', async ({
@@ -926,7 +1036,7 @@ test('a database outage during editing blocks order work until it reconnects', a
   const { fail, submitted } = await mockUsb(page);
   await page.clock.install();
   await page.goto('/');
-  await chooseTacos(page, 'Chorizo');
+  await addTacos(page, 'Chorizo');
   await expect(printButton(page)).toBeEnabled();
   fail(true);
   await page.clock.runFor(5001);
@@ -943,7 +1053,7 @@ test('a database outage during editing blocks order work until it reconnects', a
   await page.clock.runFor(5001);
   await expect(page.getByLabel('Print recovery')).toHaveCount(0);
   await expect(printButton(page)).toBeEnabled();
-  await expect(button(page, 'Chorizo')).toHaveAttribute('aria-pressed', 'true');
+  await expect(lineCount(page, 'Chorizo')).toHaveText('1');
   expect(submitted).toHaveLength(0);
 });
 
@@ -953,7 +1063,7 @@ test('a sleeping page skips health checks and rechecks when it becomes visible',
   const { fail } = await mockUsb(page);
   await page.clock.install();
   await page.goto('/');
-  await chooseTacos(page);
+  await addTacos(page);
   await expect(printButton(page)).toBeEnabled();
   const setVisibility = (state: 'hidden' | 'visible') =>
     page.evaluate((value) => {
@@ -983,9 +1093,9 @@ test('a failed draft save recovers on demand without a reload', async ({
   const { fail, submitted } = await mockUsb(page);
   await page.clock.install();
   await page.goto('/');
-  await chooseTacos(page, 'Chorizo');
+  await addTacos(page, 'Chorizo');
   await expect
-    .poll(async () => (await readDraft(page)).editor.protein)
+    .poll(async () => (await readDraft(page)).plates[0].lines[0]?.protein)
     .toBe('Chorizo');
   fail(true);
   await page.getByLabel('Customer name (optional)').fill('Alex');
@@ -997,7 +1107,7 @@ test('a failed draft save recovers on demand without a reload', async ({
   await page.getByRole('button', { name: 'Reconnect now' }).click();
   await expect(page.getByLabel('Print recovery')).toHaveCount(0);
   await expect(printButton(page)).toBeEnabled();
-  await expect(button(page, 'Chorizo')).toHaveAttribute('aria-pressed', 'true');
+  await expect(lineCount(page, 'Chorizo')).toHaveText('1');
   expect(submitted).toHaveLength(0);
 });
 
@@ -1017,7 +1127,7 @@ for (const viewport of [
     await page.goto('/');
     await page.getByLabel('Customer name (optional)').fill('Alex');
     const emptyOrder = page.getByText(
-      'Tacos you add show up here. For a single kind of taco, just press Print order.',
+      'Tap a protein to add a taco. Each tap adds one more.',
       { exact: true },
     );
     if (viewport.width >= 760) await expect(emptyOrder).toBeVisible();
@@ -1025,7 +1135,7 @@ for (const viewport of [
     await addTacos(page, 'Asada', 2);
     await button(page, 'Grilled onions').click();
     await button(page, '+ New plate').click();
-    await chooseTacos(page, 'Chorizo', 3);
+    await addTacos(page, 'Chorizo', 3);
     await button(page, 'Grilled peppers').click();
     await expect(printButton(page)).toBeEnabled();
     const layout = await page.evaluate(() => {
@@ -1077,12 +1187,51 @@ for (const viewport of [
       expect(layout.order.width).toBeLessThanOrEqual(400);
       expect(layout.actions.x).toBe(layout.order.x);
       await expect(page.locator('.order-heading')).toContainText(
-        '2 tacos · 2 plates',
+        '5 tacos · 2 plates',
       );
     } else {
       expect(layout.areas).toBe('"header" "tally" "content" "actions"');
       expect(layout.order.bottom).toBeLessThanOrEqual(layout.editor.top);
     }
+    // Phones list the order under the protein buttons, in DOM order too.
+    const list = await page.evaluate(() => {
+      const saved = document.querySelector('.saved-section')!;
+      const proteins = document.querySelector('.protein-grid')!;
+      return {
+        inEditor: !!saved.closest('.editor-pane'),
+        afterProteins: !!(
+          proteins.compareDocumentPosition(saved) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+        ),
+        below:
+          saved.getBoundingClientRect().top >=
+          proteins.getBoundingClientRect().bottom,
+      };
+    });
+    expect(list.inEditor).toBe(viewport.width < 760);
+    if (viewport.width < 760)
+      expect(list).toEqual({
+        inEditor: true,
+        afterProteins: true,
+        below: true,
+      });
+    await expect(page.locator('.saved-section')).toHaveCount(1);
+    // The customer name comes last in the form, after the order list.
+    const name = await page.evaluate(() => {
+      const field = document.querySelector('.name-field')!;
+      const saved = document.querySelector('.saved-section')!;
+      return {
+        afterList: !!(
+          saved.compareDocumentPosition(field) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+        ),
+        below:
+          field.getBoundingClientRect().top >=
+          saved.getBoundingClientRect().bottom,
+        besideList: field.parentElement === saved.parentElement,
+      };
+    });
+    expect(name).toEqual({ afterList: true, below: true, besideList: true });
     await expect(page.getByLabel('Tacos in this order')).toHaveText(
       '5 tacos · 2 plates',
     );
@@ -1214,16 +1363,14 @@ test('30 taco lines print, additions stop at the cap and editing remains availab
     await button(page, 'Order tools').click();
   }
 
-  await chooseTacos(page, 'Chorizo');
-  await expect(addButton(page)).toBeDisabled();
-  await expect(printButton(page)).toBeDisabled();
+  // A protein not on the active plate would be a 31st line.
+  await expect(button(page, 'Chorizo')).toBeDisabled();
   await expect(page.getByRole('status')).toContainText(
-    'An order can contain at most 30 taco lines.',
+    '30 taco lines is the most per order.',
   );
-  await button(page, 'Clear').click();
-  await button(page, 'Edit 1 Chicken on plate 8').click();
-  await button(page, 'One more taco').click();
-  await expect(button(page, 'Save line')).toBeEnabled();
+  await expect(printButton(page)).toBeEnabled();
+  await addTacos(page, 'Chicken');
+  await expect(lineCount(page, 'Chicken', ' on plate 8')).toHaveText('2');
   await printButton(page).click();
   await expect(page.getByLabel('Print notification')).toContainText(
     '31 tacos · 8 plates',
@@ -1244,7 +1391,7 @@ test('success toasts use ticket totals, dismiss and expire, and reprint resets t
   await page.getByLabel('Customer name (optional)').fill('Maria');
   await addTacos(page, 'Chorizo');
   await button(page, '+ New plate').click();
-  await chooseTacos(page, 'Asada');
+  await addTacos(page, 'Asada');
   await printButton(page).click();
   const toast = page.getByLabel('Print notification');
   await expect(toast).toContainText('Order #0001 sent to the printer');
@@ -1297,7 +1444,7 @@ test('failed and unknown error toasts persist and focus recovery without hiding 
   });
   await page.goto('/');
   await page.clock.install();
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   const toast = page.getByLabel('Print notification');
   await expect(toast).toHaveAttribute('role', 'alert');
@@ -1339,6 +1486,20 @@ test('blank-name hint, printable name limit and toggle semantics', async ({
       exact: true,
     }),
   ).toBeVisible();
+  // The first letter is capitalized as it is typed; the rest is left alone.
+  await expect(name).toHaveAttribute('autocapitalize', 'sentences');
+  await name.pressSequentially('maria de la cruz');
+  await expect(name).toHaveValue('Maria de la cruz');
+  await expect
+    .poll(async () => (await readDraft(page)).name)
+    .toBe('Maria de la cruz');
+  // Typing more in the middle keeps the caret where it was.
+  await name.press('Home');
+  await name.press('ArrowRight');
+  await name.pressSequentially('x');
+  await expect(name).toHaveValue('Mxaria de la cruz');
+  await name.fill('ñandú');
+  await expect(name).toHaveValue('Ñandú');
   await name.fill('A'.repeat(81));
   await expect(name).toHaveValue('A'.repeat(80));
   await name.pressSequentially('B');
@@ -1347,18 +1508,21 @@ test('blank-name hint, printable name limit and toggle semantics', async ({
     .poll(async () => (await readDraft(page)).name)
     .toBe('A'.repeat(80));
   await name.fill('');
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   await page.getByRole('button', { name: 'Dismiss', exact: true }).click();
   await expect(name).toHaveAttribute('placeholder', 'Assigned when printed');
-  // Proteins are single-select; sides are independent toggles.
+  // Proteins add a taco per tap and keep 44 px targets; sides are toggles.
   for (const protein of defaultChoices.protein) {
     await button(page, protein).click();
-    for (const other of defaultChoices.protein)
-      await expect(button(page, other)).toHaveAttribute(
-        'aria-pressed',
-        String(other === protein),
-      );
+    await expect(lineCount(page, protein)).toHaveText('1');
+    expect(
+      (await button(page, protein).boundingBox())!.height,
+    ).toBeGreaterThanOrEqual(44);
+    for (const step of ['One fewer', 'One more'])
+      expect(
+        (await button(page, `${step} ${protein}`).boundingBox())!.height,
+      ).toBeGreaterThanOrEqual(44);
   }
   for (const sideName of defaultChoices.side) {
     const side = button(page, sideName);
@@ -1378,9 +1542,9 @@ test('failed intent-save transaction shows recovery and never sends or resets th
   const { submitted } = await mockUsb(page);
   await page.goto('/');
   await page.getByLabel('Customer name (optional)').fill('Preserve this draft');
-  await chooseTacos(page, 'Adobada');
+  await addTacos(page, 'Adobada');
   await expect
-    .poll(async () => (await readDraft(page)).editor.protein)
+    .poll(async () => (await readDraft(page)).plates[0].lines[0]?.protein)
     .toBe('Adobada');
   let failIntent = true;
   await page.route('**/api/station', async (route) => {
@@ -1460,7 +1624,7 @@ test('unavailable tracking settings do not block printing or reprints', async ({
     return route.fulfill({ status: 503, json: {} });
   });
   await page.goto('/');
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   await expect(page.getByLabel('Print notification')).toContainText(
     'Order #0001 sent to the printer',
@@ -1490,7 +1654,7 @@ test('tracking-disabled submissions use server state and do not publish from the
     return route.fulfill({ status: 503, json: {} });
   });
   await page.goto('/');
-  await chooseTacos(page);
+  await addTacos(page);
   await printButton(page).click();
   await expect(page.getByLabel('Print notification')).toContainText(
     'Order #0001 sent',
@@ -1560,8 +1724,15 @@ test('PDF mode saves an order, restores viewing after reload, and creates a sepa
       exact: true,
     }),
   ).toBeVisible();
-  await chooseTacos(page);
+  await addTacos(page);
+  const downloaded = page.waitForEvent('download');
   await printButton(page).click();
+  // The browser also gets a copy of the saved PDF, named after the order.
+  const download = await downloaded;
+  expect(download.suggestedFilename()).toBe('order-0001.pdf');
+  expect(readFileSync((await download.path()) as string, 'utf8')).toBe(
+    '%PDF-test',
+  );
   await expect(
     page
       .getByText('Receipt PDF saved. Nothing was sent to a physical printer.', {
@@ -1588,7 +1759,9 @@ test('PDF mode saves an order, restores viewing after reload, and creates a sepa
     'href',
     '/api/receipts/' + submitted[0].attemptId + '.pdf',
   );
+  const reprinted = page.waitForEvent('download');
   await button(page, 'Reprint last order').click();
+  expect((await reprinted).suggestedFilename()).toBe('order-0001-reprint.pdf');
   await expect.poll(() => submitted.length).toBe(2);
   await expect(link).toHaveAttribute(
     'href',
@@ -1619,7 +1792,7 @@ test('presents the station’s menu and picks up changes within a few seconds', 
   await expect(page.locator('.side-grid button').first()).toHaveAccessibleName(
     'Grilled jalapeños',
   );
-  await chooseTacos(page, 'Al Pastor', 2);
+  await addTacos(page, 'Al Pastor', 2);
   await button(page, 'Grilled jalapeños').click();
   await printButton(page).click();
   await expect.poll(() => submitted.length).toBe(1);
@@ -1634,7 +1807,7 @@ test('a selection taken off the menu stays removable and still prints', async ({
   const { menu, submitted } = await mockUsb(page);
   await page.clock.install();
   await page.goto('/');
-  await chooseTacos(page, 'Chorizo');
+  await addTacos(page, 'Chorizo');
   await button(page, 'Grilled onions').click();
   await button(page, 'Grilled peppers').click();
   await expect
@@ -1668,7 +1841,7 @@ test('picks follow menu order whichever is tapped first', async ({ page }) => {
   await button(page, 'Grilled onions').click();
   await addTacos(page, 'Adobada');
   await addTacos(page, 'Chicken', 2);
-  await chooseTacos(page, 'Asada');
+  await addTacos(page, 'Asada');
   await printButton(page).click();
   await expect.poll(() => submitted.length).toBe(1);
   expect(submitted[0].ticket.plates).toEqual([

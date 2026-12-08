@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPlate,
+  addTaco,
   cancelLine,
+  changeLineQuantity,
+  lineName,
   commitLine,
   draftTacos,
   draftTacosByProtein,
@@ -58,6 +61,114 @@ describe('taco orders built from plates of lines', () => {
     ]);
     expect(d.editor).toEqual(emptyEditor());
     expect(draftTacos(d)).toBe(6);
+  });
+
+  it('adds one taco per tap to the active plate, merging the same protein', () => {
+    let d = addTaco(newDraft(), 'Asada');
+    d = addTaco(d, 'Chorizo');
+    d = addTaco(d, 'Asada');
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 2 },
+      { protein: 'Chorizo', quantity: 1 },
+    ]);
+    d = addTaco(addPlate(d), 'Asada');
+    expect(d.plates[1].lines).toEqual([{ protein: 'Asada', quantity: 1 }]);
+    expect(d.editor).toEqual(emptyEditor());
+    expect(hasPendingLine(d)).toBe(false);
+    expect(() => addTaco(add(newDraft(), 'Asada', 50), 'Asada')).toThrow(
+      'at most 50 Asada',
+    );
+  });
+
+  it('splits a protein into lines by toppings left off, and merges matching taps', () => {
+    let d = addTaco(newDraft(), 'Asada');
+    d = addTaco(d, 'Asada', ['Onion']);
+    d = addTaco(d, 'Asada', ['Onion']);
+    d = addTaco(d, 'Asada');
+    d = addTaco(d, 'Chicken', ['Onion', 'Cilantro']);
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 2 },
+      { protein: 'Asada', quantity: 2, without: ['Onion'] },
+      { protein: 'Chicken', quantity: 1, without: ['Cilantro', 'Onion'] },
+    ]);
+    expect(lineName(d.plates[0].lines[1])).toBe('Asada, no onion');
+    expect(draftTacos(d)).toBe(5);
+    expect(draftTacosByProtein(d)).toEqual([
+      { protein: 'Asada', count: 4 },
+      { protein: 'Chicken', count: 1 },
+    ]);
+    // Steppers and removal act on one topping line, not the whole protein.
+    d = changeLineQuantity(d, 0, 1, 1);
+    expect(d.plates[0].lines[1].quantity).toBe(3);
+    d = removeLine(d, 0, 0);
+    expect(d.plates[0].lines.map(lineName)).toEqual([
+      'Asada, no onion',
+      'Chicken, no cilantro, no onion',
+    ]);
+    expect(() =>
+      addTaco(add(newDraft(), 'Asada', 50), 'Asada', ['Onion']),
+    ).not.toThrow();
+  });
+
+  it('puts the usual taco first within a protein, whatever order it was tapped', () => {
+    let d = addTaco(newDraft(), 'Asada', ['Cilantro', 'Cabbage', 'Onion']);
+    d = addTaco(d, 'Asada', ['Onion']);
+    d = addTaco(d, 'Chicken');
+    d = addTaco(d, 'Asada');
+    expect(orderByMenu(d, menuOf()).plates[0].lines.map(lineName)).toEqual([
+      'Asada',
+      'Asada, no onion',
+      'Asada, plain',
+      'Chicken',
+    ]);
+  });
+
+  it('a tap saves a line left in the editor and drops an unfinished edit', () => {
+    const pending = addTaco(pick(newDraft(), 'Chicken', 3), 'Asada');
+    expect(pending.plates[0].lines).toEqual([
+      { protein: 'Chicken', quantity: 3 },
+      { protein: 'Asada', quantity: 1 },
+    ]);
+    const saved = add(newDraft(), 'Chicken', 2);
+    const edit = parseDraft({
+      ...editLine(saved, 0, 0),
+      editor: { protein: 'Chicken', quantity: 9 },
+    });
+    const tapped = addTaco(edit, 'Chicken');
+    expect(tapped.plates[0].lines).toEqual([
+      { protein: 'Chicken', quantity: 3 },
+    ]);
+    expect(tapped.editing).toBeUndefined();
+    expect(() =>
+      addTaco(
+        parseDraft({ ...newDraft(), editor: { protein: '', quantity: 4 } }),
+        'Asada',
+      ),
+    ).not.toThrow();
+  });
+
+  it('steps a saved line between 1 and 50 without touching other lines', () => {
+    let d = add(add(newDraft(), 'Asada', 2), 'Chorizo');
+    d = changeLineQuantity(d, 0, 0, 1);
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 3 },
+      { protein: 'Chorizo', quantity: 1 },
+    ]);
+    expect(changeLineQuantity(d, 0, 1, -1)).toEqual(d);
+    d = changeLineQuantity(d, 0, 0, -1);
+    expect(d.plates[0].lines[0].quantity).toBe(2);
+    const full = add(newDraft(), 'Asada', 50);
+    expect(() => changeLineQuantity(full, 0, 0, 1)).toThrow('at most 50 Asada');
+    expect(() => changeLineQuantity(d, 0, 5, 1)).toThrow('Invalid taco line');
+    const submitted = parseDraft({
+      ...d,
+      reference: '0001',
+      submittedTicketId: 'ticket',
+    });
+    expect(() => changeLineQuantity(submitted, 0, 0, 1)).toThrow(
+      'already submitted',
+    );
+    expect(() => addTaco(submitted, 'Asada')).toThrow('already submitted');
   });
 
   it('never merges across plates', () => {

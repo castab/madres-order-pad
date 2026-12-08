@@ -375,6 +375,7 @@ export class PostgresStationRepository
         attempt.result ||
         attempt.ticketId !== request.ticket.id ||
         attempt.reprint !== request.reprint ||
+        !!attempt.customerCopy !== !!request.customerCopy ||
         !equal(parseTicket(row.ticket.content), request.ticket)
       )
         throw new StationConflict('No matching pending print intent.');

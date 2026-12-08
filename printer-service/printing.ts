@@ -1,11 +1,13 @@
 import { parseTicket, type OrderTicket } from '../src/lib/tickets/ticket';
 import type { PrintAttemptResult } from '../src/lib/printing/port';
 import type { PrintOutput } from './output';
-import { receiptLayout, receiptPdf } from './receipt';
+import { receiptHeightMm, receiptPdf } from './receipt';
 
 export interface Request {
   attemptId: string;
   reprint: boolean;
+  /** Present only when on, so requests stored before it compare unchanged. */
+  customerCopy?: true;
   ticket: OrderTicket;
 }
 export interface PrintRecord {
@@ -42,12 +44,15 @@ export function parseRequest(value: unknown): Request {
   if (
     typeof input.attemptId !== 'string' ||
     !/^[A-Za-z0-9_-]{1,100}$/.test(input.attemptId) ||
-    typeof input.reprint !== 'boolean'
+    typeof input.reprint !== 'boolean' ||
+    (input.customerCopy !== undefined &&
+      typeof input.customerCopy !== 'boolean')
   )
     throw new Error('Invalid attempt ID or reprint flag.');
   return Object.freeze({
     attemptId: input.attemptId,
     reprint: input.reprint,
+    ...(input.customerCopy ? { customerCopy: true as const } : {}),
     ticket: parseTicket(input.ticket),
   });
 }
@@ -230,8 +235,11 @@ export class Printing {
     let jobOptions: string[];
     try {
       await this.output.waitUntilIdle();
+      const customerCopy = request.customerCopy === true;
+      // One job either way: a customer copy is an extra page, cut off by the printer.
       const paper = await this.output.prepare(
-        receiptLayout(request.ticket, request.reprint).heightMm,
+        receiptHeightMm(request.ticket, request.reprint, customerCopy),
+        customerCopy,
       );
       media = paper.media;
       jobOptions = paper.jobOptions;
@@ -240,6 +248,7 @@ export class Printing {
         request.reprint,
         this.font,
         paper.heightMm,
+        customerCopy,
       );
     } catch (error) {
       const result = this.failed(

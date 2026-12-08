@@ -5,7 +5,11 @@ import { StationConflict } from '../storage/ticket-store';
 import { sampleTicket } from '../tickets/ticket';
 import { SimulatedPrinter } from './adapters/simulated';
 import { passPrntReturn } from './adapters/passprnt';
-import type { PrintAttemptResult, TicketPrinter } from './port';
+import {
+  parseAttempt,
+  type PrintAttemptResult,
+  type TicketPrinter,
+} from './port';
 
 async function fixture() {
   const store = new MemoryTicketStore();
@@ -158,6 +162,29 @@ describe('durable print state', () => {
     expect(session.state.attempts).toHaveLength(2);
     expect(session.state.attempts[0].result?.status).toBe('outcome-unknown');
     expect(session.state.attempts[1].reprint).toBe(true);
+  });
+  it('saves a customer copy with its attempt before sending, and only when asked', async () => {
+    const { store, session } = await fixture();
+    await session.initialize();
+    const print = vi.fn<TicketPrinter['print']>(async (_ticket, options) => {
+      // The flag is committed with the attempt before the printer is called.
+      expect((await store.load())?.attempts.at(-1)?.customerCopy).toBe(
+        options.customerCopy,
+      );
+      return { status: 'accepted', simulated: true, message: 'stub only' };
+    });
+    const printer: TicketPrinter = { mode: 'simulated', label: 'stub', print };
+    await session.print(printer, false, false, true);
+    expect(print.mock.calls[0][1]).toMatchObject({ customerCopy: true });
+    expect(session.state.attempts[0].customerCopy).toBe(true);
+    await session.print(printer, true);
+    expect(print.mock.calls[1][1]).not.toHaveProperty('customerCopy');
+    expect(session.state.attempts[1]).not.toHaveProperty('customerCopy');
+    const [first] = session.state.attempts;
+    expect(parseAttempt({ ...first, customerCopy: false })).not.toHaveProperty(
+      'customerCopy',
+    );
+    expect(() => parseAttempt({ ...first, customerCopy: 'yes' })).toThrow();
   });
   it('recovers pending intent as unknown, never sends during initialize', async () => {
     const { store, session } = await fixture();

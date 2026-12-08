@@ -174,6 +174,25 @@ it('durably claims dispatch before lp, reconciles a lost response, advances once
   ).toBe('outcome-unknown');
   expect(submit).toHaveBeenCalledTimes(1);
 });
+it('claims a dispatch only for the customer copy choice committed with the attempt', async () => {
+  const command = await intent();
+  const attempt = { ...command.attempt, customerCopy: true as const };
+  const snapshot = await station.mutate({
+    revision: command.revision,
+    operation: 'startOrder',
+    attempt,
+  });
+  expect(snapshot.saved!.attempts[0].customerCopy).toBe(true);
+  const request = {
+    ticket: snapshot.saved!.ticket,
+    attemptId: attempt.id,
+    reprint: false,
+  };
+  await expect(station.begin(request)).rejects.toThrow('pending');
+  expect(await database.printDispatch.count()).toBe(0);
+  await station.begin({ ...request, customerCopy: true });
+  expect((await station.get(attempt.id))!.request.customerCopy).toBe(true);
+});
 it('never sends when the database fails before dispatch and blocks after an unsaved outcome', async () => {
   const command = await intent();
   await station.mutate({ ...command, operation: 'startOrder' });

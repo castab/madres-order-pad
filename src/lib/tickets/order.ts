@@ -9,13 +9,17 @@ import {
   maxQuantity,
   totalTacos,
   tacosByProtein,
+  lineKey,
+  sortToppings,
+  toppingNote,
   type LineEditor,
   type OrderTicket,
   type Plate,
   type TacoLine,
 } from './ticket';
 import { menuNames, type ChoiceCategory, type Menu } from './menu';
-export { totalTacos, tacosByProtein, maxPlates, maxQuantity };
+export { totalTacos, tacosByProtein, maxPlates, maxQuantity, lineKey };
+export { toppings, toppingNote, sortToppings } from './ticket';
 export type { Protein, Side, TacoLine, Plate, LineEditor } from './ticket';
 
 export interface LinePosition {
@@ -132,17 +136,17 @@ export function editUnchanged(draft: OrderDraft): boolean {
   );
 }
 
-/** Adds `line` to `lines`, merging it into the same protein. */
+/** Adds `line` to `lines`, merging it into the same protein and toppings. */
 function mergeLine(
   lines: readonly TacoLine[],
   line: TacoLine,
 ): readonly TacoLine[] {
-  const index = lines.findIndex((l) => l.protein === line.protein);
+  const index = lines.findIndex((l) => lineKey(l) === lineKey(line));
   if (index < 0) return [...lines, line];
   const quantity = lines[index].quantity + line.quantity;
   if (quantity > maxQuantity)
     throw new Error(
-      `A plate can hold at most ${maxQuantity} ${line.protein} tacos.`,
+      `A line can hold at most ${maxQuantity} ${lineName(line)} tacos.`,
     );
   return lines.map((l, i) => (i === index ? { ...l, quantity } : l));
 }
@@ -167,7 +171,7 @@ export function commitLine(draft: OrderDraft): OrderDraft {
   const linesFor = (lines: readonly TacoLine[]): readonly TacoLine[] => {
     if (!editing) return mergeLine(lines, line);
     const others = lines.filter((_, i) => i !== editing.line);
-    return others.some((l) => l.protein === line.protein)
+    return others.some((l) => lineKey(l) === lineKey(line))
       ? mergeLine(others, line)
       : lines.map((l, i) => (i === editing.line ? line : l));
   };
@@ -179,6 +183,67 @@ export function commitLine(draft: OrderDraft): OrderDraft {
     plates,
     editor: emptyEditor(),
     editing: undefined,
+  });
+}
+
+/** "Asada" or "Asada, no onion": names a line apart from the protein's others. */
+export function lineName(line: Pick<TacoLine, 'protein' | 'without'>): string {
+  const note = toppingNote(line.without);
+  return note ? `${line.protein}, ${note.toLowerCase()}` : line.protein;
+}
+
+/**
+ * Add one taco of `protein`, without the toppings in `without`, to the active
+ * plate, merging with the line that has the same toppings. A line left in the
+ * editor by an older draft is saved first; an edit is dropped.
+ */
+export function addTaco(
+  draft: OrderDraft,
+  protein: string,
+  without: readonly string[] = [],
+): OrderDraft {
+  const valid = unsubmitted(draft);
+  const settled =
+    valid.editor.protein && !valid.editing
+      ? commitLine(valid)
+      : cancelLine(valid);
+  const line = parseLine({ protein, quantity: 1, without });
+  return parseDraft({
+    ...settled,
+    plates: settled.plates.map((plate, i) =>
+      i === settled.activePlate
+        ? { ...plate, lines: mergeLine(plate.lines, line) }
+        : plate,
+    ),
+  });
+}
+
+/** Change a saved line's quantity by `amount`, keeping it between 1 and the limit. */
+export function changeLineQuantity(
+  draft: OrderDraft,
+  plate: number,
+  line: number,
+  amount: number,
+): OrderDraft {
+  const valid = unsubmitted(draft);
+  const saved = valid.plates[plate]?.lines[line];
+  if (!saved) throw new Error('Invalid taco line being changed.');
+  const quantity = saved.quantity + amount;
+  if (quantity < 1) return valid;
+  if (quantity > maxQuantity)
+    throw new Error(
+      `A line can hold at most ${maxQuantity} ${lineName(saved)} tacos.`,
+    );
+  return parseDraft({
+    ...valid,
+    plates: valid.plates.map((p, i) =>
+      i === plate
+        ? {
+            ...p,
+            lines: p.lines.map((l, j) => (j === line ? { ...l, quantity } : l)),
+          }
+        : p,
+    ),
   });
 }
 
@@ -327,13 +392,18 @@ export function orderByMenu(draft: OrderDraft, menu: Menu): OrderDraft {
   };
   const protein = rank('protein');
   const side = rank('side');
+  // The usual taco leads, then fewer toppings left off, then a fixed order.
+  const toppingOrder = (a: TacoLine, b: TacoLine) =>
+    (a.without?.length ?? 0) - (b.without?.length ?? 0) ||
+    toppingNote(a.without).localeCompare(toppingNote(b.without));
   return parseDraft({
     ...draft,
     plates: draft.plates.map((plate) => ({
       lines: draft.editing
         ? plate.lines
         : [...plate.lines].sort(
-            (a, b) => protein(a.protein) - protein(b.protein),
+            (a, b) =>
+              protein(a.protein) - protein(b.protein) || toppingOrder(a, b),
           ),
       sides: [...plate.sides].sort((a, b) => side(a) - side(b)),
     })),
