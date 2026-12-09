@@ -485,40 +485,46 @@ test('line steppers and removals update the order, the tally and the protein bad
   await expect(printButton(page)).toBeDisabled();
 });
 
-test('toppings left off apply to the next tap only, split lines, print as exceptions and reset for the next order', async ({
+test('toppings customize the focused taco line, split off single tacos, support 1-tap Plain and retroactive edits', async ({
   page,
 }) => {
   const { submitted } = await mockUsb(page);
   await page.goto('/');
   const onion = button(page, 'Onion');
-  const allOn = async () => {
+  const idle = async () => {
+    await expect(onion).toBeDisabled();
     await expect(onion).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByText('Every taco gets all three')).toBeVisible();
-    await expect(button(page, 'All toppings')).toBeDisabled();
+    await expect(
+      page.getByText('Tap a protein above to customize'),
+    ).toBeVisible();
+    await expect(button(page, 'Plain')).toBeDisabled();
   };
-  await allOn();
-  await addTacos(page, 'Asada', 2);
+  await idle();
+  await addTacos(page, 'Asada', 3);
+  await expect(onion).toBeEnabled();
+  await expect(button(page, 'All 3')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'Just 1')).toHaveAttribute('aria-pressed', 'false');
+  // Split 1 taco off a multi-taco line with an exception.
+  await button(page, 'Just 1').click();
   await onion.click();
-  await expect(onion).toHaveAttribute('aria-pressed', 'false');
-  await expect(page.getByText('Next taco: no onion')).toBeVisible();
-  // All toppings undoes a selection before it is used.
-  await button(page, 'All toppings').click();
-  await allOn();
-  await onion.click();
-  await addTacos(page, 'Asada');
   await expect(lineCount(page, 'Asada')).toHaveText('2');
   await expect(lineCount(page, 'Asada, no onion')).toHaveText('1');
-  // The exception was for that one taco: the next starts with everything.
-  await allOn();
+  await expect(onion).toHaveAttribute('aria-pressed', 'false');
   // The badge counts every Asada on the plate, whatever its toppings.
   await expect(button(page, 'Asada').locator('.protein-count')).toHaveText('3');
-  await button(page, 'Cilantro').click();
-  await button(page, 'Cabbage').click();
-  await onion.click();
-  await expect(page.getByText('Next taco: plain')).toBeVisible();
+  // One-tap Plain strips all three toppings and flips the shortcut to All toppings.
   await addTacos(page, 'Chicken');
+  await button(page, 'Plain').click();
   await expect(lineCount(page, 'Chicken, plain')).toHaveText('1');
-  await allOn();
+  await expect(button(page, 'All toppings')).toBeEnabled();
+  // Tapping All toppings restores all three; Plain puts it right back.
+  await button(page, 'All toppings').click();
+  await expect(lineCount(page, 'Chicken')).toHaveText('1');
+  await button(page, 'Plain').click();
+  await expect(lineCount(page, 'Chicken, plain')).toHaveText('1');
+  // Retroactive edit: select an earlier line in the order to adjust its toppings.
+  await button(page, 'Customize toppings for Asada').click();
+  await expect(button(page, 'All 2')).toHaveAttribute('aria-pressed', 'true');
   await addTacos(page, 'Asada');
   await expect(lineCount(page, 'Asada')).toHaveText('3');
   // More of the same exception come from its line’s stepper.
@@ -530,7 +536,6 @@ test('toppings left off apply to the next tap only, split lines, print as except
   await expect(preview).toContainText('3 x Asada');
   await expect(preview).toContainText('2 x Asada - NO ONION');
   await expect(preview).toContainText('1 x Chicken - PLAIN');
-  await onion.click();
   await printButton(page).click();
   await expect(page.getByLabel('Print notification')).toContainText(
     'Order #0001 sent',
@@ -549,9 +554,8 @@ test('toppings left off apply to the next tap only, split lines, print as except
       sides: [],
     },
   ]);
-  // A new order starts over with every topping.
-  await expect(onion).toHaveAttribute('aria-pressed', 'true');
-  await expect(button(page, 'All toppings')).toBeDisabled();
+  // A new order starts over with an idle toppings bar.
+  await idle();
 });
 
 test('a customer copy prints only when checked at print time, then clears', async ({
@@ -1180,8 +1184,10 @@ for (const viewport of [
     expect(layout.tally.top).toBeCloseTo(60, 0);
     if (viewport.width >= 760) {
       expect(layout.areas).toBe(
-        '"header header" "tally tally" "editor order" "editor actions"',
+        '"header header" "tally order" "editor order" "editor actions"',
       );
+      expect(layout.tally.right).toBeLessThanOrEqual(layout.order.left);
+      expect(layout.order.top).toBeCloseTo(60, 0);
       expect(layout.editor.right).toBeLessThanOrEqual(layout.order.left);
       expect(layout.order.width).toBeGreaterThanOrEqual(340);
       expect(layout.order.width).toBeLessThanOrEqual(400);
@@ -1216,10 +1222,12 @@ for (const viewport of [
         below: true,
       });
     await expect(page.locator('.saved-section')).toHaveCount(1);
-    // The customer name comes last in the form, after the order list.
+    // The customer name comes last in the form, after the order list; on wide layouts it stays pinned in the footer.
     const name = await page.evaluate(() => {
       const field = document.querySelector('.name-field')!;
       const saved = document.querySelector('.saved-section')!;
+      const order = document.querySelector('.order-panel')!;
+      const actions = document.querySelector('.builder-actions')!;
       return {
         afterList: !!(
           saved.compareDocumentPosition(field) &
@@ -1227,11 +1235,22 @@ for (const viewport of [
         ),
         below:
           field.getBoundingClientRect().top >=
-          saved.getBoundingClientRect().bottom,
+          (field.closest('.builder-actions')
+            ? order.getBoundingClientRect().bottom
+            : saved.getBoundingClientRect().bottom),
+        inActions: field.parentElement === actions,
         besideList: field.parentElement === saved.parentElement,
       };
     });
-    expect(name).toEqual({ afterList: true, below: true, besideList: true });
+    expect(name).toEqual(
+      viewport.width >= 760
+        ? { afterList: true, below: true, inActions: true, besideList: false }
+        : { afterList: true, below: true, inActions: false, besideList: true },
+    );
+    if (viewport.width >= 760)
+      await expect(
+        page.getByLabel('Customer name (optional)'),
+      ).toBeInViewport();
     await expect(page.getByLabel('Tacos in this order')).toHaveText(
       '5 tacos · 2 plates',
     );
@@ -1359,6 +1378,7 @@ test('30 taco lines print, additions stop at the cap and editing remains availab
     expect(scrolling.editorBefore).toBe(0);
     expect(scrolling.editorAfter).toBeGreaterThan(0);
     expect(scrolling.orderAfter).toBe(scrolling.orderTop);
+    await expect(page.getByLabel('Customer name (optional)')).toBeInViewport();
     await expect(printButton(page)).toBeInViewport();
     await button(page, 'Order tools').click();
   }

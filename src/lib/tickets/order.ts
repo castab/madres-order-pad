@@ -247,6 +247,72 @@ export function changeLineQuantity(
   });
 }
 
+/** Change a saved line's left-off toppings, merging if that combination exists on its plate. */
+export function changeLineToppings(
+  draft: OrderDraft,
+  plate: number,
+  line: number,
+  without: readonly string[],
+): OrderDraft {
+  const valid = unsubmitted(draft);
+  const saved = valid.plates[plate]?.lines[line];
+  if (!saved) throw new Error('Invalid taco line being changed.');
+  const next = parseLine({
+    protein: saved.protein,
+    quantity: saved.quantity,
+    without,
+  });
+  if (lineKey(next) === lineKey(saved)) return valid;
+  const linesFor = (lines: readonly TacoLine[]): readonly TacoLine[] => {
+    const others = lines.filter((_, i) => i !== line);
+    return others.some((l) => lineKey(l) === lineKey(next))
+      ? mergeLine(others, next)
+      : lines.map((l, i) => (i === line ? next : l));
+  };
+  return parseDraft({
+    ...valid,
+    plates: valid.plates.map((p, i) =>
+      i === plate ? { ...p, lines: linesFor(p.lines) } : p,
+    ),
+  });
+}
+
+/** Split `count` tacos off a saved line with different toppings, merging into a matching line. */
+export function splitLineToppings(
+  draft: OrderDraft,
+  plate: number,
+  line: number,
+  without: readonly string[],
+  count = 1,
+): OrderDraft {
+  const valid = unsubmitted(draft);
+  const saved = valid.plates[plate]?.lines[line];
+  if (!saved) throw new Error('Invalid taco line being changed.');
+  if (!Number.isInteger(count) || count < 1)
+    throw new Error('Split quantity must be a whole number.');
+  const split = parseLine({
+    protein: saved.protein,
+    quantity: Math.min(count, saved.quantity),
+    without,
+  });
+  if (lineKey(split) === lineKey(saved)) return valid;
+  if (count >= saved.quantity)
+    return changeLineToppings(valid, plate, line, without);
+  const linesFor = (lines: readonly TacoLine[]): readonly TacoLine[] =>
+    mergeLine(
+      lines.map((l, i) =>
+        i === line ? { ...l, quantity: l.quantity - count } : l,
+      ),
+      split,
+    );
+  return parseDraft({
+    ...valid,
+    plates: valid.plates.map((p, i) =>
+      i === plate ? { ...p, lines: linesFor(p.lines) } : p,
+    ),
+  });
+}
+
 export function removeLine(
   draft: OrderDraft,
   plate: number,
