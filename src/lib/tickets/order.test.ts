@@ -4,6 +4,7 @@ import {
   addTaco,
   cancelLine,
   changeLineQuantity,
+  changeLineToppings,
   lineName,
   commitLine,
   draftTacos,
@@ -23,6 +24,7 @@ import {
   removeLine,
   removePlate,
   selectPlate,
+  splitLineToppings,
   togglePlateSide,
   type OrderDraft,
   type Plate,
@@ -374,6 +376,38 @@ describe('taco orders built from plates of lines', () => {
     expect(() => moveLine(editLine(d, 1, 0), 0, 0, 1)).toThrow(
       'Save or cancel',
     );
+  });
+
+  it('changes a saved line’s toppings in place and merges matching lines', () => {
+    let d = addTaco(addTaco(newDraft(), 'Asada'), 'Asada');
+    d = changeLineToppings(d, 0, 0, ['Onion']);
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 2, without: ['Onion'] },
+    ]);
+    // Changing back to an existing combination merges their quantities.
+    d = addTaco(d, 'Asada');
+    d = changeLineToppings(d, 0, 0, []);
+    expect(d.plates[0].lines).toEqual([{ protein: 'Asada', quantity: 3 }]);
+    // Splitting one taco off creates a separate line, or merges if it already exists.
+    d = splitLineToppings(d, 0, 0, ['Onion']);
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 2 },
+      { protein: 'Asada', quantity: 1, without: ['Onion'] },
+    ]);
+    d = splitLineToppings(d, 0, 0, ['Onion']);
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 1 },
+      { protein: 'Asada', quantity: 2, without: ['Onion'] },
+    ]);
+    // Splitting the last taco on a line merges it completely.
+    d = splitLineToppings(d, 0, 0, ['Onion']);
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 3, without: ['Onion'] },
+    ]);
+    expect(() => changeLineToppings(d, 0, 5, ['Onion'])).toThrow(
+      'Invalid taco line',
+    );
+    expect(() => splitLineToppings(d, 0, 0, [], 0)).toThrow('whole number');
   });
 
   it('refuses changes to a submitted order', () => {

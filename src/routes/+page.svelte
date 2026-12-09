@@ -17,6 +17,8 @@
     toppingNote,
     sortToppings,
     changeLineQuantity,
+    changeLineToppings,
+    splitLineToppings,
     removeLine as removeDraftLine,
     commitLine,
     addPlate as addDraftPlate,
@@ -212,22 +214,77 @@
     return counts;
   });
   /**
-   * Toppings left off the next taco tapped in. Every taco gets all of them
-   * unless staff change this, and it returns to all toppings after each taco.
+   * The taco line currently targeted by the toppings bar (defaults to the last
+   * line on the active plate). Tapping a protein focuses that line; tapping a
+   * line in the order switches to it so toppings can be adjusted retroactively.
    */
-  let nextWithout = $state<readonly string[]>([]);
+  let selectedTarget = $state<{ plate: number; key: string }>();
+  /** When true and the focused line has multiple tacos, the next topping edit splits 1 off. */
+  let splitOne = $state(false);
+  const selected = $derived.by(() => {
+    if (!draft || draft.submittedTicketId || !activePlate?.lines.length)
+      return undefined;
+    const plate = draft.activePlate;
+    if (selectedTarget?.plate === plate) {
+      const index = activePlate.lines.findIndex(
+        (line) => lineKey(line) === selectedTarget!.key,
+      );
+      if (index >= 0) return { plate, index, line: activePlate.lines[index] };
+    }
+    const index = activePlate.lines.length - 1;
+    return { plate, index, line: activePlate.lines[index] };
+  });
+  const selectedWithout = $derived(selected?.line.without ?? []);
+  const canSplit = $derived(!!selected && selected.line.quantity > 1);
+  const splitting = $derived(canSplit && splitOne);
+  /** The active plate's standard (all-toppings) line that a protein tap adds to, if any. */
+  const tapTarget = (protein: string) =>
+    activePlate?.lines.find((line) => lineKey(line) === lineKey({ protein }));
+  function setSelectedToppings(nextWithout: readonly string[]) {
+    if (!selected) return;
+    const { plate, index, line } = selected;
+    const without = sortToppings(nextWithout);
+    const ok = applyChange((d) =>
+      splitting
+        ? splitLineToppings(d, plate, index, without)
+        : changeLineToppings(d, plate, index, without),
+    );
+    if (ok) {
+      selectedTarget = {
+        plate,
+        key: lineKey({ protein: line.protein, without }),
+      };
+      splitOne = false;
+    }
+  }
   function toggleTopping(topping: string) {
-    nextWithout = sortToppings(
-      nextWithout.includes(topping)
-        ? nextWithout.filter((name) => name !== topping)
-        : [...nextWithout, topping],
+    setSelectedToppings(
+      selectedWithout.includes(topping)
+        ? selectedWithout.filter((name) => name !== topping)
+        : [...selectedWithout, topping],
     );
   }
-  /** The active plate's line that a protein tap would add to, if any. */
-  const tapTarget = (protein: string) =>
-    activePlate?.lines.find(
-      (line) => lineKey(line) === lineKey({ protein, without: nextWithout }),
-    );
+  function selectLine(plate: number, line: number) {
+    if (!draft || !editable) return;
+    const target = draft.plates[plate]?.lines[line];
+    if (!target) return;
+    if (plate !== draft.activePlate) {
+      if (!applyChange((d) => selectDraftPlate(d, plate))) return;
+    }
+    selectedTarget = { plate, key: lineKey(target) };
+    splitOne = false;
+  }
+  function stepLine(plate: number, line: number, amount: number) {
+    if (!draft) return;
+    const target = draft.plates[plate]?.lines[line];
+    if (!target) return;
+    if (applyChange((d) => changeLineQuantity(d, plate, line, amount))) {
+      if (plate === draft.activePlate) {
+        selectedTarget = { plate, key: lineKey(target) };
+        splitOne = false;
+      }
+    }
+  }
   const canAddPlate = $derived(
     editable &&
       plates.length < maxPlates &&
@@ -495,10 +552,14 @@
     }
   }
 
-  /** Toppings left off apply to one tap; the next taco starts with all of them. */
+  /** Each protein tap adds a standard taco and focuses its line for any topping tweaks. */
   function tapProtein(protein: string) {
-    const without = nextWithout;
-    if (applyChange((d) => addTaco(d, protein, without))) nextWithout = [];
+    if (!draft) return;
+    const plate = draft.activePlate;
+    if (applyChange((d) => addTaco(d, protein))) {
+      selectedTarget = { plate, key: lineKey({ protein }) };
+      splitOne = false;
+    }
   }
 
   let confirmingPlate = $state<number>();
@@ -543,7 +604,8 @@
       ) {
         if (completed.result.status === 'accepted') {
           previewTimestamp = new Date().toISOString();
-          nextWithout = [];
+          selectedTarget = undefined;
+          splitOne = false;
           customerCopy = false;
           void refreshTally();
           if (completed.mode === 'linux-cups' && completed.result.simulated)
@@ -629,7 +691,8 @@
     )
       return;
     await session.newOrder(outputConfirmed);
-    nextWithout = [];
+    selectedTarget = undefined;
+    splitOne = false;
     customerCopy = false;
     dismissToast();
     // Preserve acknowledgment while the latest saved result is still unknown.
@@ -846,13 +909,23 @@
                 {@const where = multiPlate ? ` on plate ${p + 1}` : ''}
                 {@const name = lineName(line)}
                 {@const note = toppingNote(line.without)}
+                {@const isSelected =
+                  selected?.plate === p && selected.index === l}
                 <li>
-                  <div class="saved-line">
-                    <span class="saved-copy"
-                      ><strong>{line.protein}</strong>{#if note}<span
-                          class="topping-note">{note}</span
-                        >{/if}</span
+                  <div class="saved-line" class:selected={isSelected}>
+                    <button
+                      class="saved-select"
+                      aria-pressed={isSelected}
+                      aria-label={`Customize toppings for ${name}${where}`}
+                      disabled={!editable}
+                      onclick={() => selectLine(p, l)}
                     >
+                      <span class="saved-copy"
+                        ><strong>{line.protein}</strong>{#if note}<span
+                            class="topping-note">{note}</span
+                          >{/if}</span
+                      >
+                    </button>
                     <div
                       class="line-stepper"
                       role="group"
@@ -862,16 +935,12 @@
                         class="step-button minus"
                         aria-label={`One fewer ${name}${where}`}
                         disabled={!editable || line.quantity <= 1}
-                        onclick={() =>
-                          applyChange((d) => changeLineQuantity(d, p, l, -1))}
-                        >−</button
+                        onclick={() => stepLine(p, l, -1)}>−</button
                       ><span class="line-count">{line.quantity}</span><button
                         class="step-button plus"
                         aria-label={`One more ${name}${where}`}
                         disabled={!editable || line.quantity >= maxQuantity}
-                        onclick={() =>
-                          applyChange((d) => changeLineQuantity(d, p, l, 1))}
-                        >+</button
+                        onclick={() => stepLine(p, l, 1)}>+</button
                       >
                     </div>
                   </div>
@@ -919,7 +988,9 @@
   <main class="builder-content">
     <div class="order-panel">
       {#if printerStatus.mode === 'pdf'}
-        <p role="status">PDF development mode — no physical printing</p>
+        <p class="mode-banner" role="status">
+          PDF development mode — no physical printing
+        </p>
       {/if}
       {#if !checkingPrinter && !printerStatus.ready}
         <section class="notice error" role="alert">
@@ -1017,7 +1088,6 @@
             Tap a protein to add a taco. Each tap adds one more.
           </p>
         {/if}
-        {#if !narrow}{@render nameField(draft)}{/if}
       {/if}
     </div>
     <div class="editor-pane">
@@ -1034,8 +1104,10 @@
                       class="plate-tab"
                       aria-pressed={p === draft.activePlate}
                       disabled={!editable}
-                      onclick={() => applyChange((d) => selectDraftPlate(d, p))}
-                      >Plate {p + 1} · {totalTacos([plate])}</button
+                      onclick={() => {
+                        splitOne = false;
+                        applyChange((d) => selectDraftPlate(d, p));
+                      }}>Plate {p + 1} · {totalTacos([plate])}</button
                     >{/each}
                 </div>{/if}
               <div class="taco-heading">
@@ -1045,33 +1117,6 @@
                     : 'Add tacos'}
                 </h1>
               </div>
-              <fieldset
-                class="toppings"
-                class:changed={nextWithout.length > 0}
-                disabled={!editable}
-              >
-                <legend
-                  >Toppings <span
-                    >{nextWithout.length
-                      ? `Next taco: ${toppingNote(nextWithout).toLowerCase()}`
-                      : 'Every taco gets all three'}</span
-                  ></legend
-                >
-                <div class="topping-grid">
-                  {#each toppings as topping (topping)}{@const on =
-                      !nextWithout.includes(topping)}<button
-                      class="toggle topping"
-                      aria-pressed={on}
-                      onclick={() => toggleTopping(topping)}
-                      ><span aria-hidden="true">{on ? '✓' : '✕'}</span
-                      >{topping}</button
-                    >{/each}<button
-                    class="topping-reset"
-                    disabled={!nextWithout.length}
-                    onclick={() => (nextWithout = [])}>All toppings</button
-                  >
-                </div>
-              </fieldset>
               <fieldset disabled={!editable}>
                 <legend>Protein <span>Each tap adds one taco</span></legend>
                 <div class="protein-grid">
@@ -1093,6 +1138,66 @@
                     >{:else}<p class="no-choices">
                       {menuMissing('proteins')}
                     </p>{/each}
+                </div>
+              </fieldset>
+              <fieldset
+                class="toppings"
+                class:changed={selectedWithout.length > 0}
+                class:idle={!selected}
+                disabled={!editable || !selected}
+              >
+                <legend
+                  >{selected
+                    ? `Toppings · ${selected.line.protein}`
+                    : 'Toppings'}
+                  <span
+                    >{!selected
+                      ? 'Tap a protein above to customize'
+                      : selectedWithout.length
+                        ? toppingNote(selectedWithout)
+                        : 'All three'}</span
+                  ></legend
+                >
+                <div class="topping-tray">
+                  {#if canSplit && selected}
+                    <div
+                      class="topping-scope"
+                      role="group"
+                      aria-label={`Apply topping changes to ${selected.line.protein}`}
+                    >
+                      <span>Apply to</span>
+                      <div class="scope-buttons">
+                        <button
+                          class="scope-pill"
+                          aria-pressed={!splitOne}
+                          onclick={() => (splitOne = false)}
+                          >All {selected.line.quantity}</button
+                        ><button
+                          class="scope-pill"
+                          aria-pressed={splitOne}
+                          onclick={() => (splitOne = true)}>Just 1</button
+                        >
+                      </div>
+                    </div>
+                  {/if}
+                  <div class="topping-grid">
+                    {#each toppings as topping (topping)}{@const on =
+                        !selectedWithout.includes(topping)}<button
+                        class="toggle topping"
+                        aria-pressed={on}
+                        onclick={() => toggleTopping(topping)}
+                        ><span aria-hidden="true">{on ? '✓' : '✕'}</span
+                        >{topping}</button
+                      >{/each}{#if selectedWithout.length > 0}<button
+                        class="topping-reset"
+                        onclick={() => setSelectedToppings([])}
+                        >All toppings</button
+                      >{:else}<button
+                        class="topping-reset plain"
+                        onclick={() => setSelectedToppings(toppings)}
+                        >Plain</button
+                      >{/if}
+                  </div>
                 </div>
               </fieldset>
               <fieldset disabled={!editable}>
@@ -1325,6 +1430,7 @@
   </main>
 
   <footer class="builder-actions">
+    {#if draft && !narrow}{@render nameField(draft)}{/if}
     {#if working}<p class="problem" role="status">
         {viewState.phase === 'saving' ? 'Saving order…' : 'Submitting order…'}
       </p>{:else if problem}<p class="problem" role="status" id="print-help">
@@ -1508,14 +1614,20 @@
   }
   @media (min-width: 760px) {
     .builder-app {
-      grid-template-areas: 'header header' 'tally tally' 'editor order' 'editor actions';
+      grid-template-areas: 'header header' 'tally order' 'editor order' 'editor actions';
       grid-template-columns: minmax(0, 1fr) clamp(340px, 32vw, 400px);
       grid-template-rows: 60px auto minmax(0, 1fr) auto;
     }
     .tally-bar {
       position: static;
-      grid-template-columns: repeat(2, minmax(0, 220px));
-      padding: 10px 28px;
+      width: 100%;
+      max-width: 936px;
+      justify-self: center;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      padding: 14px 28px 6px;
+      background: transparent;
+      border-bottom: 0;
     }
     .builder-content {
       display: contents;
@@ -1523,21 +1635,43 @@
     .editor-pane {
       overflow-y: auto;
       min-height: 0;
-      padding: 24px 28px 32px;
-      scroll-padding-top: 24px;
+      padding: 10px 28px 28px;
+      scroll-padding-top: 16px;
     }
     .order-panel {
       min-height: 0;
       overflow-y: auto;
-      padding: 20px 20px 16px;
+      padding: 18px 20px 16px;
+      gap: 16px;
       border-left: 1px solid var(--border-soft);
       background: var(--surface-sunken);
-      scroll-padding-top: 20px;
+      scroll-padding-top: 18px;
     }
     .builder-actions {
       position: static;
+      padding: 12px 20px 16px;
+      gap: 10px;
       border-left: 1px solid var(--border-soft);
-      box-shadow: none;
+      box-shadow: 0 -4px 16px
+        color-mix(in oklch, var(--ink-900) 5%, transparent);
+    }
+    .builder-actions :global(.name-field) {
+      gap: 4px;
+    }
+    .builder-actions :global(.name-field label) {
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .builder-actions :global(.name-field input) {
+      min-height: 46px;
+      padding: 8px 12px;
+    }
+    .builder-actions :global(.name-field p) {
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    .builder-actions :global(.print-button) {
+      min-height: 54px;
     }
     .wide-only {
       display: block;
@@ -1550,14 +1684,51 @@
       right: 16px;
       width: 380px;
     }
+    .taco-card {
+      padding: 18px 20px;
+      gap: 14px;
+    }
+    .protein {
+      min-height: 76px;
+      font-size: 19px;
+    }
+  }
+  @media (min-width: 960px) {
+    .tally-total {
+      flex-direction: row;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 52px;
+      padding: 10px 18px;
+    }
+    .tally-number {
+      font-size: 26px;
+    }
   }
   @media (min-width: 1100px) {
-    .editor-pane {
-      padding: 28px 40px 40px;
+    .tally-bar {
+      max-width: 960px;
+      padding: 16px 40px 6px;
+      gap: 12px;
     }
-    .protein-grid,
-    :global(.topping-grid) {
+    .editor-pane {
+      padding: 12px 40px 32px;
+    }
+    .taco-card {
+      padding: 20px 26px;
+      gap: 18px;
+    }
+    .protein-grid {
       grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .topping-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .protein {
+      min-height: 100px;
+      font-size: 20px;
     }
   }
 </style>
