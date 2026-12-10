@@ -189,6 +189,11 @@ legend {
 }
 .saved-lines li {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.saved-row {
+  display: flex;
   align-items: stretch;
   gap: 6px;
 }
@@ -425,26 +430,24 @@ legend > span {
   display: grid;
   place-items: center;
 }
-/* Toppings default to on; a sunken modifier tray keeps them secondary to protein tiles. */
-.topping-tray {
+/* Inline toppings editor expands directly under the line being customized. */
+.inline-toppings {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 8px;
   border-radius: 14px;
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-soft);
+  background: var(--surface-card);
+  border: 1.5px solid var(--luna-brown-300);
+  box-shadow: var(--shadow-sm);
 }
-.toppings.changed .topping-tray {
+.inline-toppings.changed {
   background: color-mix(
     in oklch,
-    var(--state-danger-tint) 45%,
+    var(--state-danger-tint) 38%,
     var(--surface-card)
   );
-  border-color: color-mix(in oklch, var(--state-danger) 35%, transparent);
-}
-.toppings.idle .topping-tray {
-  border-style: dashed;
+  border-color: color-mix(in oklch, var(--state-danger) 40%, transparent);
 }
 .topping-scope {
   display: flex;
@@ -481,13 +484,9 @@ legend > span {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-.toppings.changed legend > span {
-  color: var(--state-danger);
-  font-weight: 600;
-}
 .topping {
   min-height: 44px;
-  padding: 6px 12px;
+  padding: 6px 10px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -509,7 +508,7 @@ legend > span {
 }
 .topping-reset {
   min-height: 44px;
-  padding: 6px 12px;
+  padding: 6px 10px;
   border-radius: var(--radius-pill);
   border: 1.5px dashed var(--luna-brown-300);
   background: transparent;
@@ -521,9 +520,14 @@ legend > span {
   border-style: solid;
   background: var(--surface-card);
 }
+.saved-copy .topping-hint {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
 .saved-copy .topping-note {
   color: var(--state-danger);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
 }
 .side {
