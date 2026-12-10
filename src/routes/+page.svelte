@@ -214,75 +214,75 @@
     return counts;
   });
   /**
-   * The taco line currently targeted by the toppings bar (defaults to the last
-   * line on the active plate). Tapping a protein focuses that line; tapping a
-   * line in the order switches to it so toppings can be adjusted retroactively.
+   * The taco line whose inline toppings drawer is currently expanded in This order.
+   * At most one line expands at a time; tapping a protein collapses it.
    */
-  let selectedTarget = $state<{ plate: number; key: string }>();
-  /** When true and the focused line has multiple tacos, the next topping edit splits 1 off. */
+  let expandedTarget = $state<{ plate: number; key: string }>();
+  /** When true and the expanded line has multiple tacos, the next topping edit splits 1 off. */
   let splitOne = $state(false);
-  const selected = $derived.by(() => {
-    if (!draft || draft.submittedTicketId || !activePlate?.lines.length)
-      return undefined;
-    const plate = draft.activePlate;
-    if (selectedTarget?.plate === plate) {
-      const index = activePlate.lines.findIndex(
-        (line) => lineKey(line) === selectedTarget!.key,
-      );
-      if (index >= 0) return { plate, index, line: activePlate.lines[index] };
-    }
-    const index = activePlate.lines.length - 1;
-    return { plate, index, line: activePlate.lines[index] };
-  });
-  const selectedWithout = $derived(selected?.line.without ?? []);
-  const canSplit = $derived(!!selected && selected.line.quantity > 1);
-  const splitting = $derived(canSplit && splitOne);
   /** The active plate's standard (all-toppings) line that a protein tap adds to, if any. */
   const tapTarget = (protein: string) =>
     activePlate?.lines.find((line) => lineKey(line) === lineKey({ protein }));
-  function setSelectedToppings(nextWithout: readonly string[]) {
-    if (!selected) return;
-    const { plate, index, line } = selected;
+  const isLineExpanded = (plate: number, line: Plate['lines'][number]) =>
+    !!draft &&
+    !draft.submittedTicketId &&
+    expandedTarget?.plate === plate &&
+    expandedTarget.key === lineKey(line);
+  function toggleLineEditor(plate: number, line: number) {
+    if (!draft || !editable) return;
+    const target = draft.plates[plate]?.lines[line];
+    if (!target) return;
+    const key = lineKey(target);
+    if (expandedTarget?.plate === plate && expandedTarget.key === key) {
+      expandedTarget = undefined;
+    } else {
+      expandedTarget = { plate, key };
+    }
+    splitOne = false;
+  }
+  function setLineToppings(
+    plate: number,
+    index: number,
+    line: Plate['lines'][number],
+    nextWithout: readonly string[],
+  ) {
     const without = sortToppings(nextWithout);
+    const splitting = splitOne && line.quantity > 1;
     const ok = applyChange((d) =>
       splitting
         ? splitLineToppings(d, plate, index, without)
         : changeLineToppings(d, plate, index, without),
     );
     if (ok) {
-      selectedTarget = {
+      expandedTarget = {
         plate,
         key: lineKey({ protein: line.protein, without }),
       };
       splitOne = false;
     }
   }
-  function toggleTopping(topping: string) {
-    setSelectedToppings(
-      selectedWithout.includes(topping)
-        ? selectedWithout.filter((name) => name !== topping)
-        : [...selectedWithout, topping],
+  function toggleLineTopping(
+    plate: number,
+    index: number,
+    line: Plate['lines'][number],
+    topping: string,
+  ) {
+    const current = line.without ?? [];
+    setLineToppings(
+      plate,
+      index,
+      line,
+      current.includes(topping)
+        ? current.filter((name) => name !== topping)
+        : [...current, topping],
     );
-  }
-  function selectLine(plate: number, line: number) {
-    if (!draft || !editable) return;
-    const target = draft.plates[plate]?.lines[line];
-    if (!target) return;
-    if (plate !== draft.activePlate) {
-      if (!applyChange((d) => selectDraftPlate(d, plate))) return;
-    }
-    selectedTarget = { plate, key: lineKey(target) };
-    splitOne = false;
   }
   function stepLine(plate: number, line: number, amount: number) {
     if (!draft) return;
     const target = draft.plates[plate]?.lines[line];
     if (!target) return;
     if (applyChange((d) => changeLineQuantity(d, plate, line, amount))) {
-      if (plate === draft.activePlate) {
-        selectedTarget = { plate, key: lineKey(target) };
-        splitOne = false;
-      }
+      if (target.quantity + amount <= 1) splitOne = false;
     }
   }
   const canAddPlate = $derived(
@@ -552,12 +552,11 @@
     }
   }
 
-  /** Each protein tap adds a standard taco and focuses its line for any topping tweaks. */
+  /** Each protein tap adds a standard taco and closes any open inline toppings drawer. */
   function tapProtein(protein: string) {
     if (!draft) return;
-    const plate = draft.activePlate;
     if (applyChange((d) => addTaco(d, protein))) {
-      selectedTarget = { plate, key: lineKey({ protein }) };
+      expandedTarget = undefined;
       splitOne = false;
     }
   }
@@ -604,7 +603,7 @@
       ) {
         if (completed.result.status === 'accepted') {
           previewTimestamp = new Date().toISOString();
-          selectedTarget = undefined;
+          expandedTarget = undefined;
           splitOne = false;
           customerCopy = false;
           void refreshTally();
@@ -691,7 +690,7 @@
     )
       return;
     await session.newOrder(outputConfirmed);
-    selectedTarget = undefined;
+    expandedTarget = undefined;
     splitOne = false;
     customerCopy = false;
     dismissToast();
@@ -909,48 +908,118 @@
                 {@const where = multiPlate ? ` on plate ${p + 1}` : ''}
                 {@const name = lineName(line)}
                 {@const note = toppingNote(line.without)}
-                {@const isSelected =
-                  selected?.plate === p && selected.index === l}
-                <li>
-                  <div class="saved-line" class:selected={isSelected}>
-                    <button
-                      class="saved-select"
-                      aria-pressed={isSelected}
-                      aria-label={`Customize toppings for ${name}${where}`}
-                      disabled={!editable}
-                      onclick={() => selectLine(p, l)}
-                    >
-                      <span class="saved-copy"
-                        ><strong>{line.protein}</strong>{#if note}<span
-                            class="topping-note">{note}</span
-                          >{/if}</span
-                      >
-                    </button>
-                    <div
-                      class="line-stepper"
-                      role="group"
-                      aria-label={`${name}${where} quantity`}
-                    >
+                {@const without = line.without ?? []}
+                {@const expanded = isLineExpanded(p, line)}
+                {@const panelId = `line-toppings-${p}-${l}`}
+                <li class="saved-item">
+                  <div class="saved-row">
+                    <div class="saved-line" class:selected={expanded}>
                       <button
-                        class="step-button minus"
-                        aria-label={`One fewer ${name}${where}`}
-                        disabled={!editable || line.quantity <= 1}
-                        onclick={() => stepLine(p, l, -1)}>−</button
-                      ><span class="line-count">{line.quantity}</span><button
-                        class="step-button plus"
-                        aria-label={`One more ${name}${where}`}
-                        disabled={!editable || line.quantity >= maxQuantity}
-                        onclick={() => stepLine(p, l, 1)}>+</button
+                        class="saved-select"
+                        aria-expanded={expanded}
+                        aria-controls={panelId}
+                        aria-label={`Toppings for ${name}${where}`}
+                        disabled={!editable}
+                        onclick={() => toggleLineEditor(p, l)}
                       >
+                        <span class="saved-copy"
+                          ><strong>{line.protein}</strong>{#if note}<span
+                              class="topping-note"
+                              >{note}
+                              <span aria-hidden="true"
+                                >{expanded ? '▴' : '▾'}</span
+                              ></span
+                            >{:else}<span class="topping-hint"
+                              >Toppings
+                              <span aria-hidden="true"
+                                >{expanded ? '▴' : '▾'}</span
+                              ></span
+                            >{/if}</span
+                        >
+                      </button>
+                      <div
+                        class="line-stepper"
+                        role="group"
+                        aria-label={`${name}${where} quantity`}
+                      >
+                        <button
+                          class="step-button minus"
+                          aria-label={`One fewer ${name}${where}`}
+                          disabled={!editable || line.quantity <= 1}
+                          onclick={() => stepLine(p, l, -1)}>−</button
+                        ><span class="line-count">{line.quantity}</span><button
+                          class="step-button plus"
+                          aria-label={`One more ${name}${where}`}
+                          disabled={!editable || line.quantity >= maxQuantity}
+                          onclick={() => stepLine(p, l, 1)}>+</button
+                        >
+                      </div>
                     </div>
+                    <button
+                      class="remove-line"
+                      aria-label={`Remove ${name}${where}`}
+                      disabled={!editable}
+                      onclick={() =>
+                        applyChange((d) => removeDraftLine(d, p, l))}
+                      >{@render icon('trash')}</button
+                    >
                   </div>
-                  <button
-                    class="remove-line"
-                    aria-label={`Remove ${name}${where}`}
-                    disabled={!editable}
-                    onclick={() => applyChange((d) => removeDraftLine(d, p, l))}
-                    >{@render icon('trash')}</button
-                  >
+                  {#if expanded}
+                    <div
+                      id={panelId}
+                      class="inline-toppings"
+                      class:changed={without.length > 0}
+                      role="region"
+                      aria-label={`Edit toppings for ${name}${where}`}
+                    >
+                      {#if line.quantity > 1}
+                        <div
+                          class="topping-scope"
+                          role="group"
+                          aria-label={`Apply topping changes to ${line.protein}`}
+                        >
+                          <span>Apply to</span>
+                          <div class="scope-buttons">
+                            <button
+                              class="scope-pill"
+                              aria-pressed={!splitOne}
+                              disabled={!editable}
+                              onclick={() => (splitOne = false)}
+                              >All {line.quantity}</button
+                            ><button
+                              class="scope-pill"
+                              aria-pressed={splitOne}
+                              disabled={!editable}
+                              onclick={() => (splitOne = true)}>Just 1</button
+                            >
+                          </div>
+                        </div>
+                      {/if}
+                      <div class="topping-grid">
+                        {#each toppings as topping (topping)}{@const on =
+                            !without.includes(topping)}<button
+                            class="toggle topping"
+                            aria-pressed={on}
+                            disabled={!editable}
+                            onclick={() =>
+                              toggleLineTopping(p, l, line, topping)}
+                            ><span aria-hidden="true">{on ? '✓' : '✕'}</span
+                            >{topping}</button
+                          >{/each}{#if without.length > 0}<button
+                            class="topping-reset"
+                            disabled={!editable}
+                            onclick={() => setLineToppings(p, l, line, [])}
+                            >All toppings</button
+                          >{:else}<button
+                            class="topping-reset plain"
+                            disabled={!editable}
+                            onclick={() =>
+                              setLineToppings(p, l, line, toppings)}
+                            >Plain</button
+                          >{/if}
+                      </div>
+                    </div>
+                  {/if}
                 </li>
               {:else}
                 <li class="plate-empty">No tacos on this plate yet</li>
@@ -1138,66 +1207,6 @@
                     >{:else}<p class="no-choices">
                       {menuMissing('proteins')}
                     </p>{/each}
-                </div>
-              </fieldset>
-              <fieldset
-                class="toppings"
-                class:changed={selectedWithout.length > 0}
-                class:idle={!selected}
-                disabled={!editable || !selected}
-              >
-                <legend
-                  >{selected
-                    ? `Toppings · ${selected.line.protein}`
-                    : 'Toppings'}
-                  <span
-                    >{!selected
-                      ? 'Tap a protein above to customize'
-                      : selectedWithout.length
-                        ? toppingNote(selectedWithout)
-                        : 'All three'}</span
-                  ></legend
-                >
-                <div class="topping-tray">
-                  {#if canSplit && selected}
-                    <div
-                      class="topping-scope"
-                      role="group"
-                      aria-label={`Apply topping changes to ${selected.line.protein}`}
-                    >
-                      <span>Apply to</span>
-                      <div class="scope-buttons">
-                        <button
-                          class="scope-pill"
-                          aria-pressed={!splitOne}
-                          onclick={() => (splitOne = false)}
-                          >All {selected.line.quantity}</button
-                        ><button
-                          class="scope-pill"
-                          aria-pressed={splitOne}
-                          onclick={() => (splitOne = true)}>Just 1</button
-                        >
-                      </div>
-                    </div>
-                  {/if}
-                  <div class="topping-grid">
-                    {#each toppings as topping (topping)}{@const on =
-                        !selectedWithout.includes(topping)}<button
-                        class="toggle topping"
-                        aria-pressed={on}
-                        onclick={() => toggleTopping(topping)}
-                        ><span aria-hidden="true">{on ? '✓' : '✕'}</span
-                        >{topping}</button
-                      >{/each}{#if selectedWithout.length > 0}<button
-                        class="topping-reset"
-                        onclick={() => setSelectedToppings([])}
-                        >All toppings</button
-                      >{:else}<button
-                        class="topping-reset plain"
-                        onclick={() => setSelectedToppings(toppings)}
-                        >Plain</button
-                      >{/if}
-                  </div>
                 </div>
               </fieldset>
               <fieldset disabled={!editable}>
@@ -1685,11 +1694,11 @@
       width: 380px;
     }
     .taco-card {
-      padding: 18px 20px;
-      gap: 14px;
+      padding: 20px 22px;
+      gap: 18px;
     }
     .protein {
-      min-height: 76px;
+      min-height: 92px;
       font-size: 19px;
     }
   }
@@ -1716,19 +1725,16 @@
       padding: 12px 40px 32px;
     }
     .taco-card {
-      padding: 20px 26px;
-      gap: 18px;
+      padding: 24px 28px;
+      gap: 22px;
     }
     .protein-grid {
       grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 12px;
     }
-    .topping-grid {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
     .protein {
-      min-height: 100px;
-      font-size: 20px;
+      min-height: 124px;
+      font-size: 21px;
     }
   }
 </style>

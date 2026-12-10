@@ -485,46 +485,56 @@ test('line steppers and removals update the order, the tally and the protein bad
   await expect(printButton(page)).toBeDisabled();
 });
 
-test('toppings customize the focused taco line, split off single tacos, support 1-tap Plain and retroactive edits', async ({
+test('inline toppings expand on any order line, split off single tacos, support 1-tap Plain and close on protein tap', async ({
   page,
 }) => {
   const { submitted } = await mockUsb(page);
   await page.goto('/');
   const onion = button(page, 'Onion');
-  const idle = async () => {
-    await expect(onion).toBeDisabled();
-    await expect(onion).toHaveAttribute('aria-pressed', 'true');
-    await expect(
-      page.getByText('Tap a protein above to customize'),
-    ).toBeVisible();
-    await expect(button(page, 'Plain')).toBeDisabled();
-  };
-  await idle();
+  await expect(onion).toHaveCount(0);
   await addTacos(page, 'Asada', 3);
-  await expect(onion).toBeEnabled();
+  await expect(onion).toHaveCount(0);
+  const asadaToppings = button(page, 'Toppings for Asada');
+  await expect(asadaToppings).toHaveAttribute('aria-expanded', 'false');
+  await asadaToppings.click();
+  await expect(asadaToppings).toHaveAttribute('aria-expanded', 'true');
+  await expect(onion).toHaveAttribute('aria-pressed', 'true');
   await expect(button(page, 'All 3')).toHaveAttribute('aria-pressed', 'true');
   await expect(button(page, 'Just 1')).toHaveAttribute('aria-pressed', 'false');
-  // Split 1 taco off a multi-taco line with an exception.
+  // Split 1 taco off a multi-taco line with an exception; the drawer follows the split taco.
   await button(page, 'Just 1').click();
   await onion.click();
   await expect(lineCount(page, 'Asada')).toHaveText('2');
   await expect(lineCount(page, 'Asada, no onion')).toHaveText('1');
+  await expect(button(page, 'Toppings for Asada, no onion')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect(onion).toHaveAttribute('aria-pressed', 'false');
   // The badge counts every Asada on the plate, whatever its toppings.
   await expect(button(page, 'Asada').locator('.protein-count')).toHaveText('3');
-  // One-tap Plain strips all three toppings and flips the shortcut to All toppings.
+  // Tapping another protein closes the open drawer and adds a standard taco.
   await addTacos(page, 'Chicken');
+  await expect(onion).toHaveCount(0);
+  await button(page, 'Toppings for Chicken').click();
+  // One-tap Plain strips all three toppings and flips the shortcut to All toppings.
   await button(page, 'Plain').click();
   await expect(lineCount(page, 'Chicken, plain')).toHaveText('1');
   await expect(button(page, 'All toppings')).toBeEnabled();
-  // Tapping All toppings restores all three; Plain puts it right back.
   await button(page, 'All toppings').click();
   await expect(lineCount(page, 'Chicken')).toHaveText('1');
   await button(page, 'Plain').click();
   await expect(lineCount(page, 'Chicken, plain')).toHaveText('1');
-  // Retroactive edit: select an earlier line in the order to adjust its toppings.
-  await button(page, 'Customize toppings for Asada').click();
+  // Opening an earlier line switches the drawer to it; tapping again collapses it.
+  await asadaToppings.click();
+  await expect(asadaToppings).toHaveAttribute('aria-expanded', 'true');
   await expect(button(page, 'All 2')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'Toppings for Chicken, plain')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  await asadaToppings.click();
+  await expect(onion).toHaveCount(0);
   await addTacos(page, 'Asada');
   await expect(lineCount(page, 'Asada')).toHaveText('3');
   // More of the same exception come from its line’s stepper.
@@ -554,8 +564,7 @@ test('toppings customize the focused taco line, split off single tacos, support 
       sides: [],
     },
   ]);
-  // A new order starts over with an idle toppings bar.
-  await idle();
+  await expect(onion).toHaveCount(0);
 });
 
 test('a customer copy prints only when checked at print time, then clears', async ({
