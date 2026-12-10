@@ -1092,13 +1092,6 @@ form.auth-stack {
   color: var(--luna-brown-900);
   font-size: 15px;
 }
-/* Interaction-only Turnstile is invisible unless Cloudflare needs a tap; keep room for
-   it so the button does not jump when it appears. */
-.turnstile-slot {
-  min-height: 65px;
-  display: flex;
-  justify-content: center;
-}
 /* Sign in: brown band on phones, split brand panel from 900 px. */
 .signin {
   display: grid;

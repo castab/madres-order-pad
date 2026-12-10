@@ -1,14 +1,13 @@
 import { test as base, expect, type Page } from '@playwright/test';
-import { createAdminApp } from '../printer-service/admin-http';
+import { adminCookieName, createAdminApp } from '../printer-service/admin-http';
 import {
   AccessRefused,
   type AccessStatus,
   type MintedCode,
 } from '../printer-service/access-admin';
+import { MemoryAdminAuth } from './helpers/admin-auth';
 import { defaultChoices, MemoryMenu } from './helpers/menu';
 
-const capability = 'madrestacoshop.com/cap/order-pad-admin';
-const granted = JSON.stringify({ [capability]: [{}] });
 const codes = [
   'K7QM4XTD9A',
   'B3NR8PWX2C',
@@ -19,6 +18,8 @@ const codes = [
 
 type Admin = {
   url: string;
+  cookie: { name: string; value: string };
+  auth: MemoryAdminAuth;
   mints: number[];
   revokes: unknown[];
   posts: () => number;
@@ -29,11 +30,13 @@ type Admin = {
   dropReplies: (count: number) => void;
   menu: MemoryMenu;
 };
-// The production listener is a Unix socket behind Tailscale Serve; the browser
-// test serves the same app on loopback TCP and supplies Serve's capability header.
+// Serves the real passkey admin app on http://localhost:<port> (a Chromium
+// secure context so WebAuthn passkeys work end-to-end with a virtual authenticator).
 const test = base.extend<{ admin: Admin }>({
   admin: async ({}, use) => {
-    const origin = new URL('http://127.0.0.1');
+    const origin = new URL('http://localhost');
+    const auth = new MemoryAdminAuth(origin);
+    const { token } = auth.seedSession('Owner phone');
     const mints: number[] = [];
     const revokes: unknown[] = [];
     const slips: string[] = [];
@@ -55,7 +58,7 @@ const test = base.extend<{ admin: Admin }>({
     const menu = new MemoryMenu();
     const server = createAdminApp({
       origin,
-      capability,
+      auth,
       assets: 'static',
       menu,
       access: {
@@ -112,6 +115,8 @@ const test = base.extend<{ admin: Admin }>({
     origin.port = String((server.address() as { port: number }).port);
     await use({
       url: origin.origin + '/',
+      cookie: { name: adminCookieName(origin), value: token },
+      auth,
       mints,
       revokes,
       slips,
@@ -132,8 +137,16 @@ const test = base.extend<{ admin: Admin }>({
     await new Promise((resolve) => server.close(resolve));
   },
 });
-test.beforeEach(async ({ page }) => {
-  await page.setExtraHTTPHeaders({ 'Tailscale-App-Capabilities': granted });
+test.beforeEach(async ({ context, admin }) => {
+  await context.addCookies([
+    {
+      name: admin.cookie.name,
+      value: admin.cookie.value,
+      url: admin.url,
+      httpOnly: true,
+      sameSite: 'Strict',
+    },
+  ]);
 });
 
 const count = (page: Page) =>
@@ -390,14 +403,49 @@ test('shows the station header and lays out at phone and laptop widths', async (
   }
 });
 
-test('refuses devices the tailnet policy has not granted', async ({
+test('enrolls a passkey with a one-time setup code, signs out, and signs back in with the passkey', async ({
+  context,
   page,
   admin,
 }) => {
-  await page.setExtraHTTPHeaders({});
-  const response = await page.goto(admin.url);
-  expect(response?.status()).toBe(403);
+  await context.clearCookies();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+
+  await page.goto(admin.url);
+  await expect(
+    page.getByRole('heading', { name: 'Sign in with passkey' }),
+  ).toBeVisible();
   await expect(page.getByText('How many access codes')).toHaveCount(0);
+
+  const enrollment = admin.auth.mintEnrollment('Owner iPhone');
+  await page.getByLabel('Setup code').fill(enrollment.code);
+  await page.getByLabel('Device name (optional)').fill('Brian’s iPhone');
+  await page.getByRole('button', { name: 'Register passkey' }).click();
+
+  await expect(
+    page.getByRole('heading', { name: 'Mint access codes' }),
+  ).toBeVisible();
+
+  // Sign out returns to the passkey sign-in page, and the same passkey signs back in.
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Sign in with passkey' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Sign in with passkey' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Mint access codes' }),
+  ).toBeVisible();
 });
 
 const addForm = (page: Page) =>

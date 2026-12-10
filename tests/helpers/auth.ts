@@ -16,8 +16,7 @@ export function testAuth(
     workspace: async (_identity, browser) => browser,
     ratePage: async () => {},
     handle: async (path) => ({
-      body:
-        path === '/api/auth/session' ? identity : { sitekey: 'test-sitekey' },
+      body: path === '/api/auth/session' ? identity : { ok: true },
     }),
     ...overrides,
   };

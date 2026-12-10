@@ -124,3 +124,37 @@ model AccessWorkspace {
   workspaceKey String @unique @map("workspace_key")
   @@map("access_workspaces")
 }
+model AdminPasskey {
+  id String @id
+  credentialId String @unique @map("credential_id")
+  publicKey String @map("public_key")
+  algorithm Int
+  counter BigInt @default(0)
+  label String
+  transports String[] @default([])
+  createdAt DateTime @db.Timestamptz(3) @map("created_at")
+  lastUsedAt DateTime? @db.Timestamptz(3) @map("last_used_at")
+  sessions AdminSession[]
+  @@map("admin_passkeys")
+}
+model AdminEnrollment {
+  id String @id
+  codeHash String @map("code_hash")
+  label String
+  createdAt DateTime @db.Timestamptz(3) @map("created_at")
+  expiresAt DateTime @db.Timestamptz(3) @map("expires_at")
+  usedAt DateTime? @db.Timestamptz(3) @map("used_at")
+  revokedAt DateTime? @db.Timestamptz(3) @map("revoked_at")
+  @@index([expiresAt])
+  @@map("admin_enrollments")
+}
+model AdminSession {
+  tokenHash String @id @map("token_hash")
+  passkeyId String @map("passkey_id")
+  device String
+  authenticatedAt DateTime @db.Timestamptz(3) @map("authenticated_at")
+  expiresAt DateTime @db.Timestamptz(3) @map("expires_at")
+  passkey AdminPasskey @relation(fields: [passkeyId], references: [id], onDelete: Cascade)
+  @@index([expiresAt])
+  @@map("admin_sessions")
+}

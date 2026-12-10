@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, expect, it } from 'vitest';
 import { resetMenu } from '../tests/helpers/menu-postgres';
 import { createOrderDatabase } from './order-database';
 import { PostgresAuth, digest, secret, type AuthContext } from './auth';
@@ -17,29 +17,17 @@ if (!url || !new URL(url).pathname.endsWith('_test'))
 const database = createOrderDatabase(url);
 const origin = new URL('https://orders.example.test');
 let now = new Date('2026-10-16T12:00:00.000Z');
-const verified = async () =>
-  new Response(
-    JSON.stringify({
-      success: true,
-      hostname: origin.hostname,
-      action: 'login',
-    }),
-  );
-const send = vi.fn<typeof fetch>(verified);
 let auth: PostgresAuth;
 let context: AuthContext;
 beforeEach(async () => {
   await database.$executeRaw`TRUNCATE access_workspaces, auth_events, auth_rates, auth_sessions, access_codes, workspaces, tickets, print_attempts, print_dispatches, station, order_events RESTART IDENTITY CASCADE`;
   await resetMenu(database);
   now = new Date('2026-10-16T12:00:00.000Z');
-  send.mockReset();
-  send.mockImplementation(verified);
   auth = await new PostgresAuth(
     database,
     origin,
-    { proxy: 'direct', sitekey: 'sitekey', turnstileSecret: 'secret' },
+    { proxy: 'direct' },
     () => now,
-    send,
   ).initialize();
   context = { ip: '192.0.2.1', browser: secret() };
 });
@@ -50,12 +38,7 @@ async function mint(count = 1) {
   return mintCodes(database, count, now);
 }
 function login(code: string, ctx = context) {
-  return auth.handle(
-    '/api/auth/login',
-    'POST',
-    { code, turnstile: 'verified-token' },
-    ctx,
-  );
+  return auth.handle('/api/auth/login', 'POST', { code }, ctx);
 }
 async function signedIn(code: string, ctx = context) {
   const reply = await login(code, ctx);
@@ -189,32 +172,8 @@ it('voids one code or every code, signing out only the devices they opened', asy
   });
 });
 
-it('requires correct Turnstile hostname/action and rejects outages and malformed codes', async () => {
-  const [{ code }] = await mint();
-  for (const result of [
-    { success: false },
-    { success: true, hostname: 'attacker.test', action: 'login' },
-    { success: true, hostname: origin.hostname, action: 'enroll' },
-  ]) {
-    send.mockImplementationOnce(
-      async () => new Response(JSON.stringify(result)),
-    );
-    await expect(login(code)).rejects.toMatchObject({ status: 403 });
-  }
-  send.mockRejectedValueOnce(new Error('offline'));
-  await expect(login(code)).rejects.toMatchObject({ status: 403 });
-  await expect(
-    auth.handle('/api/auth/login', 'POST', { code }, context),
-  ).rejects.toMatchObject({ status: 400 });
+it('rejects malformed codes before touching sessions', async () => {
   await expect(login('not a code')).rejects.toMatchObject({ status: 400 });
-  expect(send).toHaveBeenCalledTimes(4);
-  const [url, request] = send.mock.calls[0];
-  expect(url).toBe('https://challenges.cloudflare.com/turnstile/v0/siteverify');
-  expect(JSON.parse(request!.body as string)).toEqual({
-    secret: 'secret',
-    response: 'verified-token',
-    remoteip: context.ip,
-  });
   expect(await database.authSession.count()).toBe(0);
 });
 
@@ -231,11 +190,10 @@ it('limits wrong codes per address and across all addresses, persistently', asyn
     origin,
     auth.config,
     () => now,
-    send,
   ).initialize();
   // The right code is still refused while this address is cooling down.
   await expect(
-    other.handle('/api/auth/login', 'POST', { code, turnstile: 't' }, context),
+    other.handle('/api/auth/login', 'POST', { code }, context),
   ).rejects.toMatchObject({ status: 429, retryAfter: 900 });
   for (let n = 5; n < 100; n++)
     await expect(

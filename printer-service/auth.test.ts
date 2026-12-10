@@ -103,14 +103,11 @@ describe('authentication input and trust boundaries', () => {
     expect(() => clientIp('192.0.2.1', '192.0.2.2', 'cloudflare')).toThrow();
   });
   it('requires strict production settings', () => {
-    expect(() => parseAuthConfig({})).toThrow();
     expect(() => parseAuthConfig({ ORDER_PAD_PROXY: 'true' })).toThrow();
-    expect(
-      parseAuthConfig({
-        ORDER_PAD_TURNSTILE_SITE_KEY: 'site',
-        ORDER_PAD_TURNSTILE_SECRET_KEY: 'secret',
-      }).proxy,
-    ).toBe('direct');
+    expect(parseAuthConfig({}).proxy).toBe('direct');
+    expect(parseAuthConfig({ ORDER_PAD_PROXY: 'cloudflare' }).proxy).toBe(
+      'cloudflare',
+    );
   });
   it('stores codes with salted Argon2id at the configured cost', async () => {
     const first = await codeHash('K7QM4XTD9A');

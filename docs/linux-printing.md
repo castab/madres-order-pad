@@ -8,9 +8,9 @@ The service hosts the static app and accepts same-origin print requests. The pho
 
 ## Start on Mint
 
-Stations now install verified releases with `install-station.sh`, which brings its own Node runtime and updates itself inside a maintenance window. Follow [Station releases and automatic updates](../README.md#station-releases-and-automatic-updates) for a new station or to move this one over; the queue, Cloudflare Tunnel, Turnstile and admin-page steps below still apply. On a release-installed station, use `sudo madres-order-pad-access …` wherever this guide says `npm run access -- …`, and keep settings in `/etc/madres-order-pad/madres-order-pad.env` instead of `.env`. The checkout steps below remain for development.
+Stations now install verified releases with `install-station.sh`, which brings its own Node runtime and updates itself inside a maintenance window. Follow [Station releases and automatic updates](../README.md#station-releases-and-automatic-updates) for a new station or to move this one over; the queue, local Wi-Fi AP / Caddy and passkey admin steps below still apply. On a release-installed station, use `sudo madres-order-pad-access …` wherever this guide says `npm run access -- …`, and keep settings in `/etc/madres-order-pad/madres-order-pad.env` instead of `.env`. The checkout steps below remain for development.
 
-Prerequisites: a working local USB CUPS queue with **Star TSP100 Cutter (en)**, Node **22.17+ or 24**, Git, PostgreSQL 18 running on this same machine, a Cloudflare-managed domain, a named Cloudflare Tunnel, and Turnstile keys for the final hostname. Check `node --version`; distribution Node packages may be older. Use the [official Node installation guide](https://nodejs.org/en/download) if needed. Run the app as your normal user. Use the existing queue's exact name; creating or renaming a queue is unnecessary.
+Prerequisites: a working local USB CUPS queue with **Star TSP100 Cutter (en)**, Node **22.17+ or 24**, Git, PostgreSQL 18 running on this same machine, and a local HTTPS reverse proxy (Caddy in Wi-Fi AP mode, below) for the final hostname. Check `node --version`; distribution Node packages may be older. Use the [official Node installation guide](https://nodejs.org/en/download) if needed. Run the app as your normal user. Use the existing queue's exact name; creating or renaming a queue is unnecessary.
 
 Confirm the queue and options:
 
@@ -42,35 +42,52 @@ npm run build:printer
 npm run access -- mint 2   # one code per device you sign in now
 ```
 
-Configure `.env` using [.env.example](../.env.example): `ORDER_PAD_ORIGIN=https://tacos.example.com`, the real CUPS queue, local database URL, fixed capture cutoff, `ORDER_PAD_PROXY=cloudflare` and both Turnstile keys. Keep the secret key out of Git and browser builds. The widget must allow the exact final hostname. `npm run start:printer` loads `.env`; exported shell variables override it. Start the app from the repository root.
+Configure `.env` using [.env.example](../.env.example): `ORDER_PAD_ORIGIN=https://orders.madrestacoshop.com`, `ORDER_PAD_ADMIN_ORIGIN=https://orders-admin.madrestacoshop.com`, `ORDER_PAD_PROXY=direct`, the real CUPS queue, local database URL and fixed capture cutoff. `npm run start:printer` loads `.env`; exported shell variables override it. Start the app from the repository root.
 
-### Cloudflare Tunnel and HTTPS
+### Local Wi-Fi AP mode + Caddy HTTPS (recommended for field use)
 
-1. Install `cloudflared` on the same Linux host using [Cloudflare’s installation instructions](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/).
-2. Authenticate the connector and create a named tunnel. Use the final subdomain consistently; Turnstile and the session cookies are bound to it.
+Running the Linux station (e.g., Lenovo M710q) as its own Wi-Fi access point eliminates phone hotspots and internet round-trips during service. Tablets connect straight to the station, print in milliseconds, and work 100% offline. Whenever you need internet on the station (for OS/app updates or automatic 90-day Let’s Encrypt certificate renewal), plug in Ethernet or USB-tether your phone—the Wi-Fi AP stays up.
 
-   ```sh
-   cloudflared tunnel login
-   cloudflared tunnel create madres-order-pad
-   cloudflared tunnel route dns madres-order-pad tacos.example.com
-   ```
-
-3. Copy [deploy/cloudflared.example.yml](../deploy/cloudflared.example.yml) to the connector’s configuration location, fill in the tunnel UUID, hostname and credentials-file path, and restrict access to the credentials file. Route only that hostname to `http://127.0.0.1:4176`, preserve its Host header, and retain the final `http_status:404` ingress rule. The app and connector share a machine; local HTTP stays on loopback, while the tunnel and browser connections are encrypted.
-4. In Cloudflare, enable HTTPS redirects for this hostname and add a **Bypass cache** rule covering the entire application hostname, including HTML and `/api/*`. Do not add “Cache Everything” rules or edge challenges to authenticated API/SSE routes. Application login performs its own Turnstile validation.
-5. Check the configuration, then run the tunnel:
+1. **Always-on Wi-Fi AP (`nmcli`):** Create a persistent WPA2/WPA3 hotspot on the station’s Wi-Fi interface (replace `wlp2s0` with the interface from `nmcli device status`):
 
    ```sh
-   cloudflared tunnel --config /etc/cloudflared/config.yml ingress validate
-   cloudflared tunnel --config /etc/cloudflared/config.yml ingress rule https://tacos.example.com
-   cloudflared tunnel --config /etc/cloudflared/config.yml run madres-order-pad
+   sudo nmcli connection add type wifi ifname wlp2s0 con-name madres-ap autoconnect yes ssid Madres-Station
+   sudo nmcli connection modify madres-ap 802-11-wireless.mode ap 802-11-wireless.band bg ipv4.method shared ipv4.addresses 10.42.0.1/24
+   sudo nmcli connection modify madres-ap wifi-sec.key-mgmt wpa-psk wifi-sec.psk "replace-with-strong-wifi-password"
+   sudo nmcli connection up madres-ap
    ```
 
-6. Once validated, install the connector as a system service using Cloudflare’s [Linux service instructions](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/as-a-service/linux/). Use the explicit configuration path; the credentials/configuration must be readable by the service identity. Keep the Node service managed separately by systemd.
-7. Test the public URL from a device with Tailscale disabled. Unauthenticated `/` and `/queue/` redirect to login; `/api/printer`, `/api/station`, `/api/orders/events` and all operational POSTs require a session. Sign in with a fresh access code and Turnstile, and keep the queue open through several heartbeat intervals.
+2. **Local DNS override for NetworkManager’s `dnsmasq`:** Map the station hostnames to `10.42.0.1` on the AP so tablets resolve them locally with zero internet:
 
-`ORDER_PAD_PROXY=cloudflare` trusts a valid `CF-Connecting-IP` only from the loopback connector. Arbitrary `X-Forwarded-For` values are ignored. Missing or malformed Cloudflare client-IP headers reject public authentication requests. Local processes and connector configuration are trusted host administration; do not bind the app to a public interface. No inbound router port forwarding is required. Never expose Postgres (5433 for Madres) or CUPS 631 through a tunnel.
+   ```sh
+   sudo install -d /etc/NetworkManager/dnsmasq-shared.d
+   sudo tee /etc/NetworkManager/dnsmasq-shared.d/madres-order-pad.conf <<'EOF'
+   address=/orders.madrestacoshop.com/10.42.0.1
+   address=/orders-admin.madrestacoshop.com/10.42.0.1
+   EOF
+   sudo nmcli connection down madres-ap && sudo nmcli connection up madres-ap
+   ```
 
-For an alternative trusted local HTTPS proxy, including Tailscale Serve, use `ORDER_PAD_PROXY=direct` and configure Turnstile for that exact hostname too. Login remains mandatory. Direct mode rate-limits the proxy’s socket address, so Cloudflare mode is preferred for this deployment.
+3. **Real trusted HTTPS offline (`Caddy` + Cloudflare DNS-01):** Install Caddy with the `github.com/caddy-dns/cloudflare` plugin, copy [deploy/Caddyfile.example](../deploy/Caddyfile.example) to `/etc/caddy/Caddyfile`, and add a scoped Cloudflare API token (`Zone:DNS:Edit` on `madrestacoshop.com`) via `sudo systemctl edit caddy`:
+
+   ```ini
+   [Service]
+   Environment="CLOUDFLARE_API_TOKEN=replace-with-scoped-token"
+   ```
+
+   Start Caddy while the station has Ethernet or USB-tethered internet once so it fetches real 90-day Let’s Encrypt certificates for both `orders.madrestacoshop.com` and `orders-admin.madrestacoshop.com`:
+
+   ```sh
+   sudo systemctl enable --now caddy
+   ```
+
+   After that initial fetch, disconnect Ethernet/tethering—tablets on `Madres-Station` Wi-Fi trust both HTTPS URLs natively with no browser warnings or CA installs. Reconnect Ethernet/tethering at least once every couple of months so Caddy renews the certificates automatically.
+
+4. **Station `.env`:** Set `ORDER_PAD_ORIGIN=https://orders.madrestacoshop.com`, `ORDER_PAD_PROXY=direct`, `ORDER_PAD_ADMIN_ORIGIN=https://orders-admin.madrestacoshop.com`, and `ORDER_PAD_ADMIN_PORT=4178` (the default).
+
+### Optional: Cloudflare Tunnel
+
+If you also want remote access through a Cloudflare Tunnel instead of local AP mode, set `ORDER_PAD_PROXY=cloudflare` (which trusts `CF-Connecting-IP` only from the loopback `cloudflared` connector) and configure [deploy/cloudflared.example.yml](../deploy/cloudflared.example.yml). Never expose `orders-admin` (`127.0.0.1:4178`), Postgres (`5433`) or CUPS (`631`) through a public tunnel.
 
 ### Access codes and upgrading
 
@@ -82,100 +99,28 @@ On the ordering phone, open the configured public HTTPS URL and sign in. The bui
 
 Drafts, tickets, numbers, attempts and dispatches stay in local Postgres. Each browser profile has its own workspace, resolved by a persistent opaque browser cookie. Signing in, including with a later access code, restores that browser’s draft, latest receipt and recovery state. Separate profiles/devices edit independently; stale tabs within the same profile are blocked by revision checks. The header displays “New order” until the service allocates a number while committing print intent. Clearing cookies starts a new workspace without deleting old records.
 
-### Tailnet admin page
+### Passkey admin page (`orders-admin`)
 
-This lets chosen devices mint codes, see unused codes and signed-in devices, void codes and sign devices out, and edit the menu (proteins and sides) on its **Menu** tab, from a browser on the station’s tailnet, without a terminal. Staff use the public Cloudflare hostname and are not on the tailnet. The page is served on a private Unix socket that cloudflared never forwards to. Tailscale Serve publishes it on a separate HTTPS port.
+The admin page lets enrolled owner devices mint staff access codes, see unused codes and signed-in devices, void codes and sign devices out, and edit the menu (proteins and sides) on its **Menu** tab, from a browser on the station’s Wi-Fi—completely offline, secured by **WebAuthn passkeys** (Face ID, Touch ID or device PIN). It runs on its own loopback port (`127.0.0.1:4178`, or an optional Unix socket) behind Caddy on `https://orders-admin.madrestacoshop.com`.
 
-Which devices may use the page is decided by the **tailnet policy**, not by the service. The policy grants a Tailscale app capability to devices with a tag. Serve forwards the requesting device’s capabilities to the service and deletes any copy a client sends. The service refuses every request without the configured capability, including requests from devices signed in as the owner. To grant the ability, tag the device; to take it away, remove the tag. Neither removes the device from the tailnet.
-
-1. In the Tailscale admin console, edit the policy file. Madres needs its own app capability (`madrestacoshop.com/cap/order-pad-admin`): it is what keeps a device allowed to manage one station from managing the other, because each service checks only its own. Its page is served on port 8443, so the grant must allow `tcp:8443`.
-
-   **If Fiona's admin page is already set up on this station**, extend its existing grant instead of adding new tags or hosts. The same tagged devices then manage both stations:
-
-   ```json
-   {
-     "src": ["tag:order-pad-admin"],
-     "dst": ["order-pad-station"],
-     "ip": ["tcp:443", "tcp:8443"],
-     "app": {
-       "fionasicecream.com/cap/order-pad-admin": [{}],
-       "madrestacoshop.com/cap/order-pad-admin": [{}]
-     }
-   }
-   ```
-
-   If different people should manage Madres, add a separate tag and grant instead. The host alias can stay shared, because both apps run on the same machine:
-
-   ```json
-   {
-     "tagOwners": {
-       "tag:madres-order-pad-admin": ["autogroup:admin"]
-     },
-     "hosts": {
-       "order-pad-station": "100.101.102.103"
-     },
-     "grants": [
-       {
-         "src": ["tag:madres-order-pad-admin"],
-         "dst": ["order-pad-station"],
-         "ip": ["tcp:8443"],
-         "app": {
-           "madrestacoshop.com/cap/order-pad-admin": [{}]
-         }
-       }
-     ]
-   }
-   ```
-
-   Merge these keys into the existing file rather than replacing it, and use the station’s address from `tailscale ip -4` for a new host alias. The `ip` entry keeps the admin port reachable for tagged devices even if other rules are tightened later. A device whose grant has only `tcp:443` can open Fiona’s page but cannot reach Madres’ page on 8443.
-
-2. Tag each device that may manage access: **Machines → ⋯ → Edit ACL tags**, then add `tag:order-pad-admin` (if you extended Fiona’s grant; devices that already have it need nothing more) or `tag:madres-order-pad-admin`. A tagged device is owned by the tag instead of a user, and its key expiry is disabled by default. Rules that grant access by user no longer apply to it, so make sure the policy still gives it whatever else it needs. To revoke the ability, remove the tag the same way, or delete the grant to revoke it for every device. See Tailscale’s [tags](https://tailscale.com/kb/1068/tags) and [grants](https://tailscale.com/kb/1324/grants) documentation.
-3. Add to `.env`. Use the station’s full tailnet name, which `tailscale status --json` shows under `Self.DNSName` without the trailing dot:
+1. **Mint a one-time setup code on the station terminal** (valid for 15 minutes, single-use):
 
    ```sh
-   ORDER_PAD_ADMIN_ORIGIN=https://station.example.ts.net:8443
-   ORDER_PAD_ADMIN_SOCKET=/run/madres-order-pad/admin.sock
-   ORDER_PAD_ADMIN_CAPABILITY=madrestacoshop.com/cap/order-pad-admin
+   sudo madres-order-pad-access admin-enroll "My iPhone"
+   # or from a checkout: npm run access -- admin-enroll "My iPhone"
    ```
 
-4. Give the service a private runtime directory with `sudo systemctl edit madres-order-pad.service`, then restart:
-
-   ```ini
-   [Service]
-   RuntimeDirectory=madres-order-pad
-   RuntimeDirectoryMode=0700
-   ```
+2. On your phone or laptop (connected to `Madres-Station` Wi-Fi), open `https://orders-admin.madrestacoshop.com`, expand **Register this device**, enter the 10-character setup code and tap **Register passkey** to confirm with Face ID / Touch ID. You are signed in immediately for 8 hours.
+3. On later visits, tap **Sign in with passkey**—no setup code or terminal needed.
+4. Inspect or revoke admin passkeys from the station CLI at any time:
 
    ```sh
-   npm run build:printer
-   sudo systemctl daemon-reload
-   sudo systemctl restart madres-order-pad.service
-   journalctl -u madres-order-pad.service -n 5   # “Tailnet access-code admin listening on /run/madres-order-pad/admin.sock …”
+   sudo madres-order-pad-access admin-status
+   sudo madres-order-pad-access admin-revoke <passkey-id>
+   sudo madres-order-pad-access admin-revoke all
    ```
 
-   The service refuses to start if the directory is missing, belongs to another user or is readable by anyone else. It also refuses if a non-socket file sits at the path, if the admin settings are incomplete, or if the retired `ORDER_PAD_ADMIN_LOGINS` is still set. systemd removes the directory when the service stops.
-
-5. Publish the socket on the tailnet only, passing the capability through. Use `serve`, never `funnel`:
-
-   ```sh
-   sudo tailscale serve --bg --https=8443 --accept-app-caps=madrestacoshop.com/cap/order-pad-admin unix:/run/madres-order-pad/admin.sock
-   tailscale serve status   # https://…ts.net:8443 (tailnet only) |-- / proxy unix:/run/madres-order-pad/admin.sock
-   ```
-
-   Without `--accept-app-caps`, Serve forwards no capabilities and every device is refused. Never add the socket to the cloudflared ingress. This takes the station’s tailnet port 8443, because Fiona’s admin page already uses 443; do not also proxy the staff app there; staff use the public hostname. Serve sends `Host: localhost` to socket backends, so the service checks Serve’s `X-Forwarded-Host` against `ORDER_PAD_ADMIN_ORIGIN`.
-
-6. Acceptance:
-   - On a tagged device, `https://station.example.ts.net:8443/` shows the mint form, unused codes and signed-in devices without minting anything.
-   - On an untagged tailnet device, the same address and `/menu` return “This device can’t manage the station.”
-   - On a station terminal, `curl --unix-socket /run/madres-order-pad/admin.sock -H 'X-Forwarded-Host: station.example.ts.net:8443' http://localhost/api/admin/access` returns 403 because no capability header is present.
-   - With Tailscale disabled, the tailnet address is unreachable and the public hostname’s `/api/admin/access` returns 401 or 404.
-   - Enter 2 for **How many access codes would you like to mint?** and tap **Mint 2 codes**. The page shows both codes with their use-by times, two separate slips print, each code signs in one staff device, and a code that was already used is refused on a third device. Typing 9 in the field leaves 5. Both devices appear under **Signed-in devices**; **Sign out** on one returns only that device to sign-in. When signing everyone out is safe, **Sign out everyone** does that and empties **Unused codes**.
-   - Uncheck **Print a slip for each code**, mint 1 code and confirm the code shows on the page with “No slip printed, as you chose.” and nothing prints. Reload the page and confirm the box is checked again.
-   - Open the **Menu** tab. Add a protein such as “Al Pastor”, then check that an order pad shows it within about five seconds without reloading, and that a ticket using it prints the name in full. Move it up, edit its name, and confirm the pad follows. Pick it in an unprinted order on a pad, remove it on the Menu tab, and confirm the pad marks it “off menu”, can still remove it, and prints it if kept. Confirm the last protein can’t be removed, and that removing every side leaves the pad with no sides to choose.
-   - Remove the tag from that device and reload the page: it is refused, and the device stays on the tailnet.
-   - `journalctl -u madres-order-pad.service` shows the tailnet address of the device that made each change, and never a code.
-
-To turn the page off, run `sudo tailscale serve --https=8443 off`, remove the three `ORDER_PAD_ADMIN_*` variables and restart the service; the policy grant can stay or go. Codes already minted stay valid until they are used, lapse or are voided with `npm run access -- revoke`, and signed-in devices stay signed in until their 8 hours end.
+To turn the admin page off, remove `ORDER_PAD_ADMIN_ORIGIN` (and `ORDER_PAD_ADMIN_PORT`/`ORDER_PAD_ADMIN_SOCKET`) and restart the service. Codes already minted stay valid until they are used, lapse or are voided with `npm run access -- revoke`, and signed-in devices stay signed in until their 8 hours end.
 
 ## Behavior and limits
 
