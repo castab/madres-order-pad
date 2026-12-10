@@ -1,4 +1,4 @@
-/** Shared look for the tailnet admin pages: the same tokens, header and page tabs. */
+/** Shared look for the admin pages: the same tokens, header and page tabs. */
 export const adminStyles = `@font-face{font-family:Jost;src:url('/fonts/jost-400.woff2') format('woff2');font-weight:400;font-display:swap}
 @font-face{font-family:Jost;src:url('/fonts/jost-500.woff2') format('woff2');font-weight:500;font-display:swap}
 @font-face{font-family:Jost;src:url('/fonts/jost-600.woff2') format('woff2');font-weight:600;font-display:swap}
@@ -12,6 +12,13 @@ header{height:64px;flex-shrink:0;padding:0 20px;display:flex;align-items:center;
 .divider{width:1px;height:26px;background:rgba(255,248,245,.3)}
 h1{margin:0;font:600 13px/1 var(--font-sans);letter-spacing:.24em;text-transform:uppercase;color:var(--barro-tan-50)}
 .host{display:none;font:500 13px/1 var(--font-sans);color:var(--luna-brown-100)}
+.header-end{display:flex;align-items:center;gap:12px}
+.signout{min-height:44px;padding:0 14px;border:1.5px solid rgba(255,248,245,.45);border-radius:999px;background:transparent;color:var(--talavera-white);font:600 12px/1 var(--font-sans);letter-spacing:.12em;text-transform:uppercase;cursor:pointer}
+.signout:hover:not(:disabled){background:rgba(255,248,245,.12)}
+details.enroll{border-top:1px solid var(--luna-brown-100);padding-top:14px}
+details.enroll summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font:600 14px/1.3 var(--font-sans);color:var(--luna-brown-900)}
+.enroll-form{display:flex;flex-direction:column;gap:12px;margin-top:10px}
+.setup-code{font:700 22px/1.2 var(--font-mono);letter-spacing:.12em;text-transform:uppercase;text-align:center}
 main{flex-grow:1;padding:24px 16px 32px}
 .column{max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
 .card{padding:20px;border-radius:var(--radius-card);background:var(--talavera-white);box-shadow:var(--shadow-card);display:flex;flex-direction:column;gap:16px}
@@ -131,7 +138,7 @@ ${adminStyles}</style>
 <body>
 <header>
 <span class="brand"><img src="/logo-white.png" alt="Madres Taco Shop" width="88" height="30"><span class="divider" aria-hidden="true"></span><h1>${title}</h1></span>
-<span class="host">${host}</span>
+<span class="header-end"><span class="host">${host}</span><button id="admin-signout" class="signout" type="button">Sign out</button></span>
 </header>
 <nav class="tabs" aria-label="Admin pages">${pages
     .map(
@@ -140,7 +147,139 @@ ${adminStyles}</style>
     )
     .join('')}</nav>
 ${body}<script nonce="${nonce}">
+document.getElementById('admin-signout')?.addEventListener('click',async(e)=>{const btn=e.currentTarget;btn.disabled=true;try{await fetch('/api/admin/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}finally{location.reload();}});
 ${script}</script>
+</body>
+</html>
+`;
+}
+
+/** Passkey sign-in and CLI-code device enrollment page for the admin origin. */
+export function adminLoginPage({
+  nonce,
+  host,
+  hasPasskeys,
+}: {
+  nonce: string;
+  host: string;
+  hasPasskeys: boolean;
+}) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Admin sign-in · Order Pad</title>
+<style nonce="${nonce}">
+${adminStyles}</style>
+</head>
+<body>
+<header>
+<span class="brand"><img src="/logo-white.png" alt="Madres Taco Shop" width="88" height="30"><span class="divider" aria-hidden="true"></span><h1>Station admin</h1></span>
+<span class="host">${host}</span>
+</header>
+<main><div class="column">
+<section id="error" class="alert" role="alert" hidden><p id="error-text" class="body"></p></section>
+<section class="card">
+<div class="status">
+<h2>Sign in with passkey</h2>
+<p class="detail">${
+    hasPasskeys
+      ? 'Use Face ID, Touch ID or your device passkey to manage access codes and the menu.'
+      : 'No admin passkey is registered on this station yet. Mint a one-time setup code on the station terminal with <code>admin-enroll</code> and register this device below.'
+  }</p>
+</div>
+${
+  hasPasskeys
+    ? '<button id="passkey-signin" class="primary large" type="button">Sign in with passkey</button>'
+    : ''
+}
+<details class="enroll"${hasPasskeys ? '' : ' open'}>
+<summary>Register this device</summary>
+<form id="enroll-form" class="enroll-form" novalidate>
+<p class="small">Run <code>sudo madres-order-pad-access admin-enroll "My Phone"</code> on the station, then enter the 10-character setup code below.</p>
+<div class="field"><label for="setup-code">Setup code</label><input id="setup-code" class="setup-code" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="20" placeholder="XXXXX-XXXXX" required></div>
+<div class="field"><label for="device-label">Device name (optional)</label><input id="device-label" maxlength="80" placeholder="e.g. Brian’s iPhone"></div>
+<button id="enroll-btn" class="secondary large" type="submit">Register passkey</button>
+</form>
+</details>
+</section>
+</div></main>
+<script nonce="${nonce}">
+const ALPHABET='23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+const errBox=document.getElementById('error');
+const errText=document.getElementById('error-text');
+const showErr=(msg)=>{errText.textContent=msg;errBox.hidden=!msg;};
+const toB64u=(buf)=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
+const fromB64u=(str)=>{const pad='='.repeat((4-str.length%4)%4);const bin=atob((str+pad).replace(/-/g,'+').replace(/_/g,'/'));const out=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out.buffer;};
+async function post(path,body){
+  const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok)throw new Error(data.error||'Request failed.');
+  return data;
+}
+const signBtn=document.getElementById('passkey-signin');
+signBtn?.addEventListener('click',async()=>{
+  showErr('');
+  if(!window.PublicKeyCredential){showErr('This browser does not support passkeys.');return;}
+  signBtn.disabled=true;
+  try{
+    const opts=await post('/api/admin/auth/login/options',{});
+    const cred=await navigator.credentials.get({publicKey:{
+      challenge:fromB64u(opts.challenge),
+      rpId:opts.rpId,
+      userVerification:'required',
+      allowCredentials:opts.allowCredentials.map((c)=>({type:'public-key',id:fromB64u(c.id),transports:c.transports}))
+    }});
+    if(!cred)throw new Error('Passkey sign-in was cancelled.');
+    await post('/api/admin/auth/login/verify',{
+      challengeId:opts.challengeId,
+      credentialId:cred.id,
+      clientDataJSON:toB64u(cred.response.clientDataJSON),
+      authenticatorData:toB64u(cred.response.authenticatorData),
+      signature:toB64u(cred.response.signature)
+    });
+    location.reload();
+  }catch(e){showErr(e?.message||'Passkey sign-in failed.');signBtn.disabled=false;}
+});
+const codeInput=document.getElementById('setup-code');
+codeInput?.addEventListener('input',()=>{
+  const clean=[...codeInput.value.toUpperCase()].filter((c)=>ALPHABET.includes(c)).join('').slice(0,10);
+  codeInput.value=clean.length>5?clean.slice(0,5)+'-'+clean.slice(5):clean;
+});
+const enrollForm=document.getElementById('enroll-form');
+const enrollBtn=document.getElementById('enroll-btn');
+const labelInput=document.getElementById('device-label');
+enrollForm?.addEventListener('submit',async(e)=>{
+  e.preventDefault();
+  showErr('');
+  if(!window.PublicKeyCredential){showErr('This browser does not support passkeys.');return;}
+  enrollBtn.disabled=true;
+  try{
+    const opts=await post('/api/admin/auth/enroll/options',{code:codeInput.value});
+    const cred=await navigator.credentials.create({publicKey:{
+      challenge:fromB64u(opts.challenge),
+      rp:opts.rp,
+      user:{id:fromB64u(opts.user.id),name:opts.user.name,displayName:opts.user.displayName},
+      pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],
+      authenticatorSelection:{residentKey:'preferred',userVerification:'required'},
+      excludeCredentials:opts.excludeCredentials.map((c)=>({type:'public-key',id:fromB64u(c.id),transports:c.transports})),
+      attestation:'none'
+    }});
+    if(!cred)throw new Error('Passkey registration was cancelled.');
+    await post('/api/admin/auth/enroll/verify',{
+      challengeId:opts.challengeId,
+      id:cred.id,
+      clientDataJSON:toB64u(cred.response.clientDataJSON),
+      attestationObject:toB64u(cred.response.attestationObject),
+      transports:typeof cred.response.getTransports==='function'?cred.response.getTransports():[],
+      label:labelInput.value.trim()||opts.label
+    });
+    location.reload();
+  }catch(e){showErr(e?.message||'Passkey registration failed.');enrollBtn.disabled=false;}
+});
+</script>
 </body>
 </html>
 `;

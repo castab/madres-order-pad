@@ -100,37 +100,46 @@ export function parseFont(value: string | undefined, mode: 'cups' | 'pdf') {
   );
 }
 
-export type AdminConfig = Readonly<{
-  origin: URL;
-  socket: string;
-  capability: string;
-}>;
-/** The tailnet admin listener is all-or-nothing, so a partial setup stops startup. */
+export type AdminConfig = Readonly<
+  | { origin: URL; port: number; socket?: undefined }
+  | { origin: URL; socket: string; port?: undefined }
+>;
+/** The separate passkey-authenticated admin listener; disabled when unset. */
 export function parseAdminConfig(
   env: NodeJS.ProcessEnv,
   publicOrigin: URL,
+  mode: 'cups' | 'pdf' = 'cups',
+  mainPort = 4176,
 ): AdminConfig | undefined {
   const {
     ORDER_PAD_ADMIN_ORIGIN: originValue,
+    ORDER_PAD_ADMIN_PORT: portValue,
     ORDER_PAD_ADMIN_SOCKET: socket,
-    ORDER_PAD_ADMIN_CAPABILITY: capability,
   } = env;
   if (env.ORDER_PAD_ADMIN_LOGINS !== undefined)
     throw new Error(
-      'ORDER_PAD_ADMIN_LOGINS is no longer used. Grant ORDER_PAD_ADMIN_CAPABILITY to tagged devices in the tailnet policy instead.',
+      'ORDER_PAD_ADMIN_LOGINS is no longer used. Enroll admin passkeys with `admin-enroll` instead.',
+    );
+  if (env.ORDER_PAD_ADMIN_CAPABILITY !== undefined)
+    throw new Error(
+      'ORDER_PAD_ADMIN_CAPABILITY is no longer used. The admin page now uses WebAuthn passkeys on ORDER_PAD_ADMIN_ORIGIN.',
     );
   if (
     originValue === undefined &&
-    socket === undefined &&
-    capability === undefined
+    portValue === undefined &&
+    socket === undefined
   )
     return undefined;
   let origin: URL;
   try {
     origin = new URL(originValue ?? '');
+    const allowedProtocol =
+      origin.protocol === 'https:' ||
+      (mode === 'pdf' &&
+        origin.protocol === 'http:' &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname));
     if (
-      origin.protocol !== 'https:' ||
-      !origin.hostname.endsWith('.ts.net') ||
+      !allowedProtocol ||
       origin.pathname !== '/' ||
       origin.username ||
       origin.password ||
@@ -141,28 +150,35 @@ export function parseAdminConfig(
       throw new Error();
   } catch {
     throw new Error(
-      'ORDER_PAD_ADMIN_ORIGIN must be a root HTTPS Tailscale Serve origin (*.ts.net) that differs from ORDER_PAD_ORIGIN.',
+      'ORDER_PAD_ADMIN_ORIGIN must be a root HTTPS origin (or loopback HTTP in PDF mode) that differs from ORDER_PAD_ORIGIN.',
     );
   }
-  // Linux socket addresses hold at most 107 bytes plus a terminator.
+  if (socket !== undefined && portValue !== undefined)
+    throw new Error(
+      'Set either ORDER_PAD_ADMIN_PORT or ORDER_PAD_ADMIN_SOCKET, not both.',
+    );
+  if (socket !== undefined) {
+    // Linux socket addresses hold at most 107 bytes plus a terminator.
+    if (
+      !socket ||
+      !isAbsolute(socket) ||
+      /[\p{Cc}]/u.test(socket) ||
+      Buffer.byteLength(socket) > 107
+    )
+      throw new Error(
+        'ORDER_PAD_ADMIN_SOCKET must be an absolute socket path of at most 107 bytes.',
+      );
+    return Object.freeze({ origin, socket });
+  }
+  const port = Number(portValue ?? '4178');
   if (
-    !socket ||
-    !isAbsolute(socket) ||
-    /[\p{Cc}]/u.test(socket) ||
-    Buffer.byteLength(socket) > 107
+    !Number.isInteger(port) ||
+    port < 1024 ||
+    port > 65535 ||
+    port === mainPort
   )
     throw new Error(
-      'ORDER_PAD_ADMIN_SOCKET must be an absolute socket path of at most 107 bytes.',
+      'ORDER_PAD_ADMIN_PORT must be a local port from 1024 to 65535 that differs from ORDER_PAD_PORT.',
     );
-  // Tailscale app capabilities are domain/path names; tailscale.com is reserved.
-  if (
-    !capability ||
-    capability.length > 200 ||
-    !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[A-Za-z0-9._~/-]+$/.test(capability) ||
-    /^(?:[a-z0-9-]+\.)*tailscale\.com\//.test(capability)
-  )
-    throw new Error(
-      'ORDER_PAD_ADMIN_CAPABILITY must be a Tailscale app capability name such as example.com/cap/order-pad-admin.',
-    );
-  return Object.freeze({ origin, socket, capability });
+  return Object.freeze({ origin, port });
 }

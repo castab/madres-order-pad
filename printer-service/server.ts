@@ -16,6 +16,7 @@ import {
   revokeAccess,
 } from './access-admin';
 import { createAdminApp, listenAdmin } from './admin-http';
+import { PostgresAdminAuth } from './admin-auth';
 import {
   parseTrackingEnabled,
   parseDatabaseUrl,
@@ -33,7 +34,7 @@ const origin = parseServiceOrigin(process.env.ORDER_PAD_ORIGIN, printMode);
 const port = Number(process.env.ORDER_PAD_PORT ?? '4176');
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
   throw new Error('Invalid local port.');
-const adminConfig = parseAdminConfig(process.env, origin);
+const adminConfig = parseAdminConfig(process.env, origin, printMode, port);
 const trackingEnabled = parseTrackingEnabled(
   process.env.ORDER_PAD_TRACKING_ENABLED,
 );
@@ -63,10 +64,16 @@ const database = createOrderDatabase(
 const captureFrom = parseCaptureFrom(process.env.ORDER_PAD_CAPTURE_FROM);
 const authConfig = parseAuthConfig(process.env);
 const auth = await new PostgresAuth(database, origin, authConfig).initialize();
+const adminAuth = adminConfig
+  ? await new PostgresAdminAuth(database, adminConfig.origin).initialize()
+  : undefined;
 const cleanup = setInterval(() => {
   void auth
     .cleanup()
     .catch(() => console.error('Authentication cleanup unavailable.'));
+  void adminAuth
+    ?.cleanup()
+    .catch(() => console.error('Admin authentication cleanup unavailable.'));
 }, 60000);
 cleanup.unref();
 const station = new PostgresStationRepository(database, captureFrom);
@@ -93,26 +100,28 @@ await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
 console.log(
   `Order Pad service (${printMode} output) listening on 127.0.0.1:${port}; open ${origin.origin}`,
 );
-// Started after the main port binds, so a second instance exits before touching the socket.
-const admin = adminConfig
-  ? createAdminApp({
-      origin: adminConfig.origin,
-      capability: adminConfig.capability,
-      access: {
-        status: () => accessStatus(database),
-        mint: (count) => mintCodes(database, count),
-        revoke: (target) => revokeAccess(database, target),
-      },
-      menu,
-      slip: (code, redeemBy) => printAccessSlip(output, code, redeemBy, font),
-      slipMode: printMode,
-      assets: root,
-    })
-  : undefined;
+// Started after the main port binds, so a second instance exits before touching the admin listener.
+const admin =
+  adminConfig && adminAuth
+    ? createAdminApp({
+        origin: adminConfig.origin,
+        auth: adminAuth,
+        access: {
+          status: () => accessStatus(database),
+          mint: (count) => mintCodes(database, count),
+          revoke: (target) => revokeAccess(database, target),
+        },
+        menu,
+        slip: (code, redeemBy) => printAccessSlip(output, code, redeemBy, font),
+        slipMode: printMode,
+        assets: root,
+      })
+    : undefined;
 if (admin && adminConfig) {
-  await listenAdmin(admin, adminConfig.socket);
+  await listenAdmin(admin, adminConfig);
+  const where = adminConfig.socket ?? `127.0.0.1:${adminConfig.port}`;
   console.log(
-    `Tailnet access-code and menu admin listening on ${adminConfig.socket} for ${adminConfig.origin.origin}`,
+    `Passkey admin listening on ${where} for ${adminConfig.origin.origin}`,
   );
 }
 

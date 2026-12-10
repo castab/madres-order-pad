@@ -1,0 +1,37 @@
+# Local HTTPS reverse proxy for a station running in Wi-Fi AP mode (e.g. Lenovo M710q).
+# Copy to /etc/caddy/Caddyfile and build/install Caddy with the Cloudflare DNS plugin
+# (`caddy-dns/cloudflare`) so Let's Encrypt renews 90-day certs via DNS-01 whenever the
+# station has Ethernet or USB-tethered internet, while tablets work offline on the AP.
+#
+# Put your scoped Cloudflare API token (Zone:DNS:Edit on madrestacoshop.com) in a
+# systemd drop-in for caddy.service:
+#   sudo systemctl edit caddy
+#   [Service]
+#   Environment="CLOUDFLARE_API_TOKEN=replace-with-scoped-token"
+
+(cf_tls) {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+}
+
+orders.madrestacoshop.com {
+	import cf_tls
+	reverse_proxy 127.0.0.1:4176 {
+		# Keep /api/orders/events SSE streaming immediately without buffering.
+		flush_interval -1
+	}
+}
+
+orders-admin.madrestacoshop.com {
+	import cf_tls
+	reverse_proxy 127.0.0.1:4178
+}
+
+# Optional: Fiona's Order Pad on the same station and AP.
+# fiona-orders.example.com {
+# 	import cf_tls
+# 	reverse_proxy 127.0.0.1:4174 {
+# 		flush_interval -1
+# 	}
+# }

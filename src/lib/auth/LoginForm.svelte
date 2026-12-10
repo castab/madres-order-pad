@@ -8,15 +8,10 @@
     formatAccessCode,
     parseAccessCode,
   } from './model';
-  import Turnstile from './Turnstile.svelte';
   import AuthBanner from './AuthBanner.svelte';
   import AuthIcon from './AuthIcon.svelte';
   let code = $state('');
-  let token = $state('');
-  let generation = $state(0);
-  let turnstile = $state<ReturnType<typeof Turnstile>>();
   let pending = $state(false);
-  let checking = $state(false);
   let error = $state('');
   let rejected = $state(false);
   let signedIn = $state('');
@@ -38,20 +33,11 @@
     error = '';
     rejected = false;
     pending = true;
-    checking = true;
     const release = holdActivity();
     const releaseUpdates = holdUpdates();
-    let submitted = false;
     try {
       const canonical = parseAccessCode(code);
-      // Never block the button on Cloudflare; wait for the token after the press instead.
-      const verified = token || (await turnstile!.waitForToken());
-      checking = false;
-      submitted = true;
-      const result = await authRequest('login', {
-        code: canonical,
-        turnstile: verified,
-      });
+      const result = await authRequest('login', { code: canonical });
       code = '';
       const until = Date.parse(String(result.expiresAt));
       signedIn = Number.isFinite(until)
@@ -62,9 +48,7 @@
       error = (failure as Error).message;
       rejected = failure instanceof AuthRequestError && failure.status === 401;
     } finally {
-      if (submitted) generation++;
       pending = false;
-      checking = false;
       release();
       releaseUpdates();
     }
@@ -114,22 +98,11 @@
           numbers. Capitals and the dash are added for you.{/if}
       </p>
     </div>
-    <Turnstile
-      bind:this={turnstile}
-      action="login"
-      bind:token
-      {generation}
-      onerror={(message) => (error = message)}
-    />
     <button
       type="submit"
       class="primary auth-wide auth-large"
       disabled={pending || !complete}
-      >{checking
-        ? 'Checking…'
-        : pending
-          ? 'Signing in…'
-          : 'Start shift'}</button
+      >{pending ? 'Signing in…' : 'Start shift'}</button
     >
   </form>
 </div>

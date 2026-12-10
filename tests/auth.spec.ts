@@ -2,41 +2,19 @@ import { test, expect, type Page } from '@playwright/test';
 import { mockStationApi } from './helpers/station-api';
 
 const code = 'K7QM4XTD9A';
-async function widget(page: Page, automatic = true) {
-  await page.route(
-    'https://challenges.cloudflare.com/turnstile/v0/api.js*',
-    (route) =>
-      route.fulfill({
-        contentType: 'application/javascript',
-        body: `
-    (() => { let callback; window.turnstileResets = 0; window.turnstileOptions = [];
-      const issue = () => setTimeout(() => callback && callback('test-token'), 1);
-      window.issueTurnstileToken = issue;
-      window.turnstile = {
-      render: (_element, options) => { callback = options.callback; window.turnstileOptions.push(options); if (${automatic}) issue(); return 'widget'; },
-      reset: () => { window.turnstileResets++; if (${automatic}) issue(); }, remove: () => {}
-    }; })();`,
-      }),
-  );
-}
-async function setup(
-  page: Page,
-  initial = false,
-  { automaticTurnstile = true } = {},
-) {
+async function setup(page: Page, initial = false) {
   const station = await mockStationApi(page);
   let signedIn = initial;
   let limited = false;
   let current = code;
   const used = new Set<string>();
-  await widget(page, automaticTurnstile);
   await page.route('**/api/auth/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     const body =
       route.request().method() === 'POST' ? route.request().postDataJSON() : {};
     const reply = (json: unknown, status = 200) =>
       route.fulfill({ status, json });
-    if (path.endsWith('/config')) return reply({ sitekey: 'test-sitekey' });
+    if (path.endsWith('/config')) return reply({ ok: true });
     if (path.endsWith('/session'))
       return signedIn
         ? reply({
@@ -55,7 +33,7 @@ async function setup(
       if (limited)
         return reply({ error: 'Too many attempts. Try again later.' }, 429);
       const typed = String(body.code).replace(/[\s-]/g, '').toUpperCase();
-      if (typed !== current || used.has(typed) || !body.turnstile)
+      if (typed !== current || used.has(typed))
         return reply(
           {
             error:
@@ -102,39 +80,6 @@ async function signOut(page: Page) {
     .getByRole('menuitem', { name: 'Sign out this device', exact: true })
     .click();
 }
-test('Turnstile keeps a successful token until submission and refreshes once after rejection', async ({
-  page,
-}) => {
-  await page.clock.install();
-  const auth = await setup(page);
-  auth.limit();
-  await page.goto('/login/');
-  const resets = () =>
-    page.evaluate(
-      () => (window as unknown as { turnstileResets: number }).turnstileResets,
-    );
-  // Wait for the widget to render, then let it issue its token.
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          (window as unknown as { turnstileOptions?: unknown[] })
-            .turnstileOptions?.length,
-      ),
-    )
-    .toBe(1);
-  await page.clock.runFor(1000);
-  expect(await resets()).toBe(0);
-  const submitted = page.waitForRequest('**/api/auth/login');
-  await enterCode(page);
-  expect((await submitted).postDataJSON().turnstile).toBe('test-token');
-  await expect(page.getByRole('alert')).toContainText('Too many attempts');
-  await page.clock.runFor(1000);
-  expect(await resets()).toBe(1);
-  await expect(
-    page.getByRole('button', { name: 'Start shift', exact: true }),
-  ).toBeEnabled();
-});
 test('an access code signs in, the access menu signs out, and back navigation stays protected', async ({
   page,
 }) => {
@@ -191,68 +136,6 @@ test('an access code signs in, the access menu signs out, and back navigation st
   auth.limit();
   await enterCode(page);
   await expect(page.getByRole('alert')).toContainText('Too many attempts');
-});
-test('pressing Start shift before Turnstile has a token waits for it instead of failing', async ({
-  page,
-}) => {
-  await setup(page, false, { automaticTurnstile: false });
-  await page.goto('/login/');
-  const button = page.getByRole('button', { name: 'Start shift', exact: true });
-  await page.getByLabel('Access code', { exact: true }).fill(code);
-  await expect(button).toBeEnabled();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          (
-            window as unknown as {
-              turnstileOptions?: { appearance: string; theme: string }[];
-            }
-          ).turnstileOptions?.[0],
-      ),
-    )
-    .toMatchObject({ appearance: 'interaction-only', theme: 'light' });
-  let requested = false;
-  page.on('request', (request) => {
-    if (request.url().endsWith('/api/auth/login')) requested = true;
-  });
-  await enterCode(page);
-  await expect(
-    page.getByRole('button', { name: 'Checking…', exact: true }),
-  ).toBeDisabled();
-  expect(requested).toBe(false);
-  await expect(page.getByRole('alert')).toHaveCount(0);
-  const submitted = page.waitForRequest('**/api/auth/login');
-  await page.evaluate(() =>
-    (
-      window as unknown as { issueTurnstileToken(): void }
-    ).issueTurnstileToken(),
-  );
-  expect((await submitted).postDataJSON().turnstile).toBe('test-token');
-  await expect(page.getByLabel('Customer name (optional)')).toBeEnabled();
-});
-test('a Turnstile token that never arrives stops waiting after 15 seconds', async ({
-  page,
-}) => {
-  await page.clock.install();
-  await setup(page, false, { automaticTurnstile: false });
-  await page.goto('/login/');
-  await enterCode(page);
-  await expect(
-    page.getByRole('button', { name: 'Checking…', exact: true }),
-  ).toBeVisible();
-  await page.clock.runFor(15000);
-  await expect(page.getByRole('alert')).toHaveText(
-    'Couldn’t verify this browser. Check your connection and try again.',
-  );
-  await expect(
-    page.getByRole('button', { name: 'Start shift', exact: true }),
-  ).toBeEnabled();
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { turnstileResets: number }).turnstileResets,
-    ),
-  ).toBe(1);
 });
 test('a new code during a print waits for it, then recovers its durable result without replay', async ({
   page,

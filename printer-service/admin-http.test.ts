@@ -7,18 +7,20 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   adminAccessPath,
+  adminCookieName,
   adminMenuPath,
   createAdminApp,
   listenAdmin,
 } from './admin-http';
+import { MemoryAdminAuth } from '../tests/helpers/admin-auth';
 import { MemoryMenu } from '../tests/helpers/menu';
 import { AccessRefused, type MintedCode } from './access-admin';
 
-const origin = new URL('https://station.example.ts.net:8443');
+const origin = new URL('https://orders-admin.madrestacoshop.com');
 const host = origin.host;
-const capability = 'madrestacoshop.com/cap/order-pad-admin';
-const granted = JSON.stringify({ [capability]: [{}] });
-const phone = '100.101.102.104';
+const cookieName = adminCookieName(origin);
+const phone = '10.42.0.15';
+const actor = `“Owner phone” (${phone})`;
 const redeemBy = new Date('2026-10-18T16:00:00.000Z');
 const minted = (count: number): MintedCode[] =>
   ['K7QM4XTD9A', 'B3NR8PWX2C', 'HJ5TZ7Q9MV', 'D2F4G6H8JK', 'M3P5R7T9VX']
@@ -73,18 +75,20 @@ async function admin(
   slip = vi.fn(async (code: string, _redeemBy: Date) => `Star_TSP143-${code}`),
   menu: Pick<MemoryMenu, 'load' | 'change'> = new MemoryMenu(),
 ) {
-  const socket = join(await directory(), 'admin.sock');
+  const auth = new MemoryAdminAuth(origin);
+  const { token } = auth.seedSession('Owner phone');
   const log = vi.fn();
   const server = createAdminApp({
     origin,
-    capability,
+    auth,
     access,
     menu,
     slip,
     assets: 'static',
     log,
   });
-  await listenAdmin(server, socket);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
   closers.push(
     () => new Promise((resolve) => server.close(() => resolve(undefined))),
   );
@@ -107,16 +111,17 @@ async function admin(
     }>((resolve, reject) => {
       const req = request(
         {
-          socketPath: socket,
+          host: '127.0.0.1',
+          port,
           path,
           method,
           headers: Object.fromEntries(
             Object.entries({
-              // What Tailscale Serve sends to a Unix socket backend.
+              // What a local reverse proxy like Caddy sends to the admin backend.
               host: 'localhost',
               'x-forwarded-host': host,
               'x-forwarded-for': phone,
-              'tailscale-app-capabilities': granted,
+              cookie: `${cookieName}=${token}`,
               ...headers,
             }).filter(([, value]) => value !== undefined),
           ) as Record<string, string | string[]>,
@@ -163,13 +168,12 @@ async function admin(
     body: unknown,
     headers: Record<string, string | string[] | undefined> = {},
   ) => post(body, headers, adminMenuPath);
-  return { socket, access, menu, slip, log, send, post, postMenu };
+  return { auth, access, menu, slip, log, send, post, postMenu };
 }
 
-describe('tailnet admin listener', () => {
+describe('passkey admin listener', () => {
   it('serves a private, uncached page with a nonce-only policy', async () => {
-    const { socket, send } = await admin();
-    expect((await stat(socket)).mode & 0o777).toBe(0o600);
+    const { send } = await admin();
     const page = await send('/');
     expect(page.status).toBe(200);
     expect(page.headers['cache-control']).toBe('no-store');
@@ -182,9 +186,7 @@ describe('tailnet admin listener', () => {
     expect(page.body).toContain(
       'How many access codes would you like to mint?',
     );
-    expect(page.body).toContain(
-      '<span class="host">station.example.ts.net:8443</span>',
-    );
+    expect(page.body).toContain(`<span class="host">${host}</span>`);
   });
 
   it('serves only the logo and font the page uses', async () => {
@@ -204,58 +206,38 @@ describe('tailnet admin listener', () => {
       expect((await send(path)).status).toBe(404);
   });
 
-  it.each([
-    ['missing', undefined],
-    ['empty', ''],
-    ['not JSON', capability],
-    ['a JSON array', JSON.stringify([capability])],
-    ['another capability', JSON.stringify({ 'example.com/cap/other': [{}] })],
-    ['a non-array value', JSON.stringify({ [capability]: true })],
-    ['an inherited key', '{"__proto__":{"x":1}}'],
-    ['repeated', [granted, granted]],
-  ])(
-    'refuses a device whose capabilities are %s before any access work',
-    async (_, caps) => {
-      const { send, post, access } = await admin();
-      const headers = { 'tailscale-app-capabilities': caps };
-      for (const response of [
-        await send('/', { headers }),
-        await send(adminAccessPath, { headers }),
-        await post({ command: 'mint', count: 1 }, headers),
-      ])
-        expect(response.status).toBe(403);
-      expect(calls(access)).toBe(0);
-    },
-  );
+  it('shows the passkey sign-in page and refuses API work when unauthenticated', async () => {
+    const { send, post, access } = await admin();
+    const headers = { cookie: undefined };
+    const page = await send('/', { headers });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('Sign in with passkey');
+    expect(page.body).not.toContain(
+      'How many access codes would you like to mint?',
+    );
+    expect((await send(adminAccessPath, { headers })).status).toBe(401);
+    expect((await post({ command: 'mint', count: 1 }, headers)).status).toBe(
+      401,
+    );
+    expect(calls(access)).toBe(0);
+  });
 
-  it('ignores a login header; only the granted capability counts', async () => {
-    const { send } = await admin();
-    const headers = {
-      'tailscale-app-capabilities': undefined,
-      'tailscale-user-login': 'owner@example.com',
-    };
-    expect((await send(adminAccessPath, { headers })).status).toBe(403);
-    const extra = JSON.stringify({
-      'example.com/cap/other': [],
-      [capability]: [{ note: 'from a grant' }],
-    });
-    expect(
-      (
-        await send(adminAccessPath, {
-          headers: { 'tailscale-app-capabilities': extra },
-        })
-      ).status,
-    ).toBe(200);
+  it('signs out and invalidates the admin session cookie', async () => {
+    const { send, post } = await admin();
+    expect((await send(adminAccessPath)).status).toBe(200);
+    const out = await post({}, {}, '/api/admin/auth/logout');
+    expect(out.status).toBe(200);
+    expect((await send(adminAccessPath)).status).toBe(401);
   });
 
   it.each([
     ['localhost', undefined],
-    ['localhost', 'orders.example.com'],
-    ['localhost', 'station.example.ts.net'],
+    ['localhost', 'orders.madrestacoshop.com'],
+    ['localhost', 'evil.example.com'],
     ['localhost', `${host}, ${host}`],
-    ['orders.example.com', host],
+    ['orders.madrestacoshop.com', host],
     ['127.0.0.1', undefined],
-    ['station.example.ts.net', undefined],
+    ['evil.example.com', undefined],
   ])(
     'refuses Host %s with X-Forwarded-Host %s',
     async (wrongHost, forwarded) => {
@@ -374,9 +356,7 @@ describe('tailnet admin listener', () => {
       ['B3NR8PWX2C', redeemBy],
       ['HJ5TZ7Q9MV', redeemBy],
     ]);
-    expect(log).toHaveBeenCalledWith(
-      `Access mint of 3 from tailnet by ${phone}.`,
-    );
+    expect(log).toHaveBeenCalledWith(`Access mint of 3 by ${actor}.`);
     expect(JSON.stringify(log.mock.calls)).not.toContain('K7QM4');
   });
 
@@ -394,7 +374,7 @@ describe('tailnet admin listener', () => {
     expect(access.mint).toHaveBeenCalledExactlyOnceWith(2);
     expect(slip).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith(
-      `Access mint of 2 without slips from tailnet by ${phone}.`,
+      `Access mint of 2 without slips by ${actor}.`,
     );
     expect(JSON.stringify(log.mock.calls)).not.toContain('K7QM4');
   });
@@ -536,9 +516,7 @@ describe('tailnet admin listener', () => {
       signedOut: 1,
     });
     expect(access.revoke).toHaveBeenLastCalledWith({ id: 'code-1' });
-    expect(log).toHaveBeenCalledWith(
-      `Access revoke of one code from tailnet by ${phone}.`,
-    );
+    expect(log).toHaveBeenCalledWith(`Access revoke of one code by ${actor}.`);
     await post({ command: 'revoke', target: 'all', confirm: true });
     expect(access.revoke).toHaveBeenLastCalledWith('all');
     access.revoke.mockResolvedValueOnce({ kind: 'gone' });
@@ -553,7 +531,7 @@ describe('tailnet admin listener', () => {
   });
 });
 
-describe('tailnet menu admin', () => {
+describe('passkey menu admin', () => {
   const add = (extra: Record<string, unknown> = {}) => ({
     command: 'add',
     revision: 0,
@@ -580,14 +558,16 @@ describe('tailnet menu admin', () => {
     );
   });
 
-  it('refuses a device without the capability before reading the menu', async () => {
+  it('refuses an unauthenticated device before reading the menu', async () => {
     const menu = new MemoryMenu();
     const load = vi.spyOn(menu, 'load');
     const { send, postMenu } = await admin(undefined, undefined, menu);
-    const headers = { 'tailscale-app-capabilities': undefined };
-    expect((await send(adminMenuPath, { headers })).status).toBe(403);
-    expect((await send('/menu', { headers })).status).toBe(403);
-    expect((await postMenu(add(), headers)).status).toBe(403);
+    const headers = { cookie: undefined };
+    expect((await send(adminMenuPath, { headers })).status).toBe(401);
+    const page = await send('/menu', { headers });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('Sign in with passkey');
+    expect((await postMenu(add(), headers)).status).toBe(401);
     expect(load).not.toHaveBeenCalled();
   });
 
@@ -662,7 +642,7 @@ describe('tailnet menu admin', () => {
       },
     });
     expect(log).toHaveBeenCalledWith(
-      `Menu add of “Al Pastor” (protein) from tailnet by ${phone}.`,
+      `Menu add of “Al Pastor” (protein) by ${actor}.`,
     );
     const again = await postMenu(add({ requestId, revision: 1 }));
     expect(again.status).toBe(409);
@@ -715,7 +695,7 @@ describe('tailnet menu admin', () => {
     expect(JSON.parse(reply.body).error).toContain('Nothing was retried');
     expect(change).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith(
-      `Menu move of protein-1 up from tailnet by ${phone} was not confirmed.`,
+      `Menu move of protein-1 up by ${actor} was not confirmed.`,
     );
   });
 
@@ -739,11 +719,11 @@ describe('tailnet menu admin', () => {
   });
 });
 
-describe('listenAdmin', () => {
+describe.skipIf(process.platform === 'win32')('listenAdmin socket', () => {
   const server = () =>
     createAdminApp({
       origin,
-      capability,
+      auth: new MemoryAdminAuth(origin),
       access: fakeAccess(),
       menu: new MemoryMenu(),
       slip: vi.fn(),

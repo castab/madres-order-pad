@@ -6,7 +6,7 @@ const sections = [
   { category: 'side', title: 'Sides', one: 'side' },
 ] as const;
 
-/** The tailnet menu editor: every change names the revision it saw and runs once. */
+/** The passkey-authenticated menu editor: every change names the revision it saw and runs once. */
 export function menuPage(nonce: string, host: string) {
   return adminDocument({
     nonce,
@@ -59,7 +59,7 @@ ${sections
 </section>`,
   )
   .join('\n')}
-<p class="footnote"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>Only admin-tagged devices on the station’s tailnet can open this page. Each change runs once and is never retried. Removing a choice asks first.</p>
+<p class="footnote"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>Only devices signed in with a registered admin passkey can open this page. Each change runs once and is never retried. Removing a choice asks first.</p>
 </div>
 </main>
 <dialog id="edit" aria-labelledby="edit-title">
