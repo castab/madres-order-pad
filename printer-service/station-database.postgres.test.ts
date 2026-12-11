@@ -8,7 +8,7 @@ import { Printing } from './printing';
 import { Cups } from './cups';
 import { newDraft, parseDraft } from '../src/lib/tickets/order';
 import { sampleTicket } from '../src/lib/tickets/ticket';
-import type { PrintAttempt } from '../src/lib/printing/port';
+import type { StartOrderAttempt } from '../src/lib/printing/port';
 
 const url = process.env.TEST_DATABASE_URL!;
 if (!url || !new URL(url).pathname.endsWith('_test'))
@@ -40,9 +40,8 @@ async function intent(id = 'ticket') {
     operation: 'saveDraft',
     draft,
   });
-  const attempt: PrintAttempt = {
+  const attempt: StartOrderAttempt = {
     id: `attempt-${id}`,
-    ticketId: id,
     startedAt: cutoff,
     reprint: false,
     mode: 'linux-cups',
@@ -58,7 +57,10 @@ async function intent(id = 'ticket') {
     revision: snapshot.revision,
   };
 }
-it('atomically commits draft, immutable ticket, intent and queue event, and reloads through another connection', async () => {
+const uuidv7Pattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+it('atomically commits draft, immutable ticket with Postgres UUIDv7, intent and queue event, and reloads through another connection', async () => {
   const command = await intent();
   const saved = await station.mutate({ ...command, operation: 'startOrder' });
   const other = createOrderDatabase(url);
@@ -69,8 +71,10 @@ it('atomically commits draft, immutable ticket, intent and queue event, and relo
     expect(await new PostgresOrderRepository(other).list('open')).toHaveLength(
       1,
     );
+    expect(saved.saved?.ticket.id).toMatch(uuidv7Pattern);
+    expect(saved.saved?.attempts[0].ticketId).toBe(saved.saved?.ticket.id);
     expect(saved.saved?.attempts[0].result).toBeUndefined();
-    expect(saved.draft.submittedTicketId).toBe(command.ticket.id);
+    expect(saved.draft.submittedTicketId).toBe(saved.saved?.ticket.id);
   } finally {
     await other.$disconnect();
   }
@@ -97,11 +101,15 @@ it('rejects stale tabs and rolls back every write if the queue event cannot comm
     station.mutate({ ...command, operation: 'startOrder' }),
   ).rejects.toThrow('another tab');
   const next = await intent('rollback');
-  await new PostgresOrderRepository(database).upsert(next.ticket);
+  const futureCutoff = new PostgresStationRepository(
+    database,
+    '2099-01-01T00:00:00.000Z',
+    () => cutoff,
+  );
   const before = await station.load();
   await expect(
-    station.mutate({ ...next, operation: 'startOrder' }),
-  ).rejects.toThrow();
+    futureCutoff.mutate({ ...next, operation: 'startOrder' }),
+  ).rejects.toThrow('capture cutoff');
   expect(await station.load()).toEqual(before);
   expect(await database.ticket.count()).toBe(0);
   expect(await database.attempt.count()).toBe(0);
@@ -109,9 +117,11 @@ it('rejects stale tabs and rolls back every write if the queue event cannot comm
 it('durably claims dispatch before lp, reconciles a lost response, advances once, and never replays', async () => {
   const command = await intent();
   let snapshot = await station.mutate({ ...command, operation: 'startOrder' });
+  const committedTicket = snapshot.saved!.ticket;
+  const committedAttempt = snapshot.saved!.attempts[0];
   const request = {
-    ticket: command.ticket,
-    attemptId: command.attempt.id,
+    ticket: committedTicket,
+    attemptId: committedAttempt.id,
     reprint: false,
   };
   const cups = new Cups('OrderPad');
@@ -141,7 +151,7 @@ it('durably claims dispatch before lp, reconciles a lost response, advances once
     revision: snapshot.revision,
     operation: 'finishAttempt',
     attempt: {
-      ...command.attempt,
+      ...committedAttempt,
       completedAt: cutoff,
       result: {
         status: 'outcome-unknown',
@@ -160,7 +170,7 @@ it('durably claims dispatch before lp, reconciles a lost response, advances once
       attempt: snapshot.saved!.attempts[0],
     }),
   ).rejects.toThrow();
-  const reprint = { ...command.attempt, id: 'reprint', reprint: true };
+  const reprint = { ...committedAttempt, id: 'reprint', reprint: true };
   await station.mutate({
     revision: snapshot.revision,
     operation: 'startAttempt',
@@ -195,10 +205,13 @@ it('claims a dispatch only for the customer copy choice committed with the attem
 });
 it('never sends when the database fails before dispatch and blocks after an unsaved outcome', async () => {
   const command = await intent();
-  await station.mutate({ ...command, operation: 'startOrder' });
+  const committed = await station.mutate({
+    ...command,
+    operation: 'startOrder',
+  });
   const request = {
-    ticket: command.ticket,
-    attemptId: command.attempt.id,
+    ticket: committed.saved!.ticket,
+    attemptId: committed.saved!.attempts[0].id,
     reprint: false,
   };
   const cups = new Cups('OrderPad');
@@ -343,9 +356,8 @@ it('isolates browser revisions and allocates unique numbers atomically across co
       'browser-b',
     ),
   ]);
-  const attempt = (id: string): PrintAttempt => ({
+  const attempt = (id: string): StartOrderAttempt => ({
     id: 'attempt-' + id,
-    ticketId: id,
     mode: 'linux-cups',
     reprint: false,
     startedAt: cutoff,
@@ -389,7 +401,7 @@ it('isolates browser revisions and allocates unique numbers atomically across co
         operation: 'finishAttempt',
         revision: printedB.revision,
         attempt: {
-          ...attempt('alice'),
+          ...printedA.saved!.attempts[0],
           completedAt: cutoff,
           result: {
             status: 'failed',
@@ -407,7 +419,11 @@ it('isolates browser revisions and allocates unique numbers atomically across co
       {
         operation: 'startAttempt',
         revision: printedB.revision,
-        attempt: { ...attempt('alice'), id: 'foreign-reprint', reprint: true },
+        attempt: {
+          ...printedA.saved!.attempts[0],
+          id: 'foreign-reprint',
+          reprint: true,
+        },
       },
       'browser-b',
     ),
@@ -427,27 +443,31 @@ it('isolates browser revisions and allocates unique numbers atomically across co
 
 it('a rolled-back intent consumes no reference and a recovered pending attempt cannot dispatch', async () => {
   const command = await intent('rollback-number');
-  await new PostgresOrderRepository(database).upsert(command.ticket);
+  const futureCutoff = new PostgresStationRepository(
+    database,
+    '2099-01-01T00:00:00.000Z',
+    () => cutoff,
+  );
   await expect(
-    station.mutate({
+    futureCutoff.mutate({
       operation: 'startOrder',
       revision: command.revision,
       attempt: command.attempt,
     }),
-  ).rejects.toThrow('already exists');
+  ).rejects.toThrow('capture cutoff');
   expect(await database.station.count()).toBe(0);
-  await database.orderEvent.deleteMany();
   const committed = await station.mutate({
     operation: 'startOrder',
     revision: command.revision,
     attempt: command.attempt,
   });
   expect(committed.saved!.ticket.reference).toBe('0001');
+  expect(committed.saved!.ticket.id).toMatch(uuidv7Pattern);
   await station.mutate({
     operation: 'finishAttempt',
     revision: committed.revision,
     attempt: {
-      ...command.attempt,
+      ...committed.saved!.attempts[0],
       completedAt: cutoff,
       result: {
         status: 'outcome-unknown',
@@ -550,7 +570,6 @@ it('refuses newly picked choices that left the menu but keeps and prints retired
     operation: 'startOrder',
     attempt: {
       id: 'attempt-retired',
-      ticketId: 'retired',
       startedAt: cutoff,
       reprint: false,
       mode: 'linux-cups',

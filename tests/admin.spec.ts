@@ -7,6 +7,7 @@ import {
 } from '../printer-service/access-admin';
 import { MemoryAdminAuth } from './helpers/admin-auth';
 import { defaultChoices, MemoryMenu } from './helpers/menu';
+import { MemoryStationSettings } from './helpers/station-settings';
 
 const codes = [
   'K7QM4XTD9A',
@@ -29,6 +30,7 @@ type Admin = {
   refuseMint: (message: string) => void;
   dropReplies: (count: number) => void;
   menu: MemoryMenu;
+  station: MemoryStationSettings;
 };
 // Serves the real passkey admin app on http://localhost:<port> (a Chromium
 // secure context so WebAuthn passkeys work end-to-end with a virtual authenticator).
@@ -56,11 +58,13 @@ const test = base.extend<{ admin: Admin }>({
     ];
     let next = 0;
     const menu = new MemoryMenu();
+    const station = new MemoryStationSettings();
     const server = createAdminApp({
       origin,
       auth,
       assets: 'static',
       menu,
+      station,
       access: {
         status: async () => ({ unused: [...unused], devices: [...devices] }),
         mint: async (count) => {
@@ -122,6 +126,7 @@ const test = base.extend<{ admin: Admin }>({
       slips,
       posts: () => posts,
       menu,
+      station,
       hold: () => {
         let release!: () => void;
         gate = new Promise((resolve) => (release = resolve));
@@ -605,4 +610,71 @@ test('lays out the menu page at phone width with touch-sized controls', async ({
     page.getByRole('button', { name: 'Remove Asada' }),
   ])
     expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+});
+
+test('toggles the queue and resets taco tally and order numbers separately from the Station tab', async ({
+  page,
+  admin,
+}) => {
+  admin.station.setState({
+    trackingEnabled: false,
+    lastNumber: 7,
+    openOrders: 3,
+    tacosToday: 24,
+  });
+  await page.goto(admin.url);
+  await page.getByRole('link', { name: 'Station' }).click();
+  await expect(page.locator('#badge')).toHaveText('Ready');
+  await expect(page.locator('#queue-badge')).toHaveText('Off');
+  await expect(page.locator('#metric-next')).toHaveText('#0008');
+  await expect(page.locator('#metric-tacos')).toHaveText('24');
+  await expect(page.locator('#metric-open')).toHaveText('3');
+
+  // Turning the queue on blocks resetting order numbers while open orders exist,
+  // but resetting the taco tally stays available independently.
+  await page.getByRole('button', { name: 'Turn queue on' }).click();
+  await expect(page.getByText('On the Grill queue turned on.')).toBeVisible();
+  await expect(page.locator('#queue-badge')).toHaveText('On');
+  await expect(
+    page.getByRole('button', { name: 'Reset order numbers' }),
+  ).toBeDisabled();
+  await expect(page.locator('#reset-note')).toContainText(
+    '3 orders are still open on the grill',
+  );
+  await expect(
+    page.getByRole('button', { name: 'Reset taco tally' }),
+  ).toBeEnabled();
+
+  // Resetting today's taco tally leaves order numbers and open orders untouched.
+  await page.getByRole('button', { name: 'Reset taco tally' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Order numbers, printed tickets');
+  await dialog.getByRole('button', { name: 'Reset tally to 0' }).click();
+  await expect(
+    page.getByText('Today’s taco tally reset to 0 (it was 24 tacos).'),
+  ).toBeVisible();
+  await expect(page.locator('#metric-tacos')).toHaveText('0');
+  await expect(page.locator('#metric-next')).toHaveText('#0008');
+  await expect(page.locator('#metric-open')).toHaveText('3');
+  await expect(
+    page.getByRole('button', { name: 'Reset taco tally' }),
+  ).toBeDisabled();
+
+  // Turning the queue back off allows resetting order numbers with confirmation.
+  await page.getByRole('button', { name: 'Turn queue off' }).click();
+  await expect(page.getByText('On the Grill queue turned off.')).toBeVisible();
+  await expect(page.locator('#queue-badge')).toHaveText('Off');
+  await page.getByRole('button', { name: 'Reset order numbers' }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('3 uncompleted orders');
+  await dialog.getByRole('button', { name: 'Reset to #0001' }).click();
+  await expect(
+    page.getByText('Order numbers reset to #0001 (last was #0007).'),
+  ).toBeVisible();
+  await expect(page.locator('#metric-next')).toHaveText('#0001');
+  await expect(page.locator('#metric-open')).toHaveText('0');
+  await expect(
+    page.getByRole('button', { name: 'Reset order numbers' }),
+  ).toBeDisabled();
 });

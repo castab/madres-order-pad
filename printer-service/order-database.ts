@@ -120,7 +120,7 @@ export class PostgresOrderRepository implements OrderRepository {
   }
   async tally(since: string): Promise<Tally> {
     // Each order has exactly one submitted event; later events and reprints add nothing.
-    // reset-numbers starts the tally over too: only events after its mark count.
+    // reset-tally moves tally_after_event independently of order numbering.
     const rows = await this.database.$queryRaw<
       { protein: string; count: number }[]
     >(Prisma.sql`
@@ -130,7 +130,7 @@ export class PostgresOrderRepository implements OrderRepository {
       CROSS JOIN LATERAL jsonb_array_elements(plate->'lines') AS line
       WHERE e.event_type = 'submitted'
         AND (e.order_jsonb->>'createdAt')::timestamptz >= ${since}::timestamptz
-        AND e.event_id > COALESCE((SELECT numbers_after_event FROM station WHERE id = 1), 0)
+        AND e.event_id > COALESCE((SELECT tally_after_event FROM station WHERE id = 1), 0)
       GROUP BY 1
     `);
     return parseTally({

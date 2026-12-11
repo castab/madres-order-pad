@@ -20,6 +20,9 @@ import {
 import { BadRequest, readJson } from './http';
 import { adminDocument, adminLoginPage } from './admin-page';
 import { menuPage } from './admin-menu-page';
+import { stationPage } from './admin-station-page';
+import { NumberingRefused } from './numbering';
+import type { StationAdmin } from './station-settings';
 import {
   AdminAuthError,
   adminSessionSeconds,
@@ -37,6 +40,7 @@ import {
 
 export const adminAccessPath = '/api/admin/access';
 export const adminMenuPath = '/api/admin/menu';
+export const adminStationPath = '/api/admin/station';
 export const adminCookieName = (origin: URL) =>
   origin.protocol === 'https:' ? '__Host-madres-admin' : 'madres-admin';
 // The page shares the app's self-hosted logo and font, read from the static build.
@@ -81,6 +85,7 @@ export function createAdminApp({
   auth,
   access,
   menu,
+  station,
   slip,
   slipMode = 'cups',
   assets,
@@ -91,12 +96,14 @@ export function createAdminApp({
   assets?: string;
   access: AdminAccess;
   menu: AdminMenu;
+  station: StationAdmin;
   slip: (code: string, redeemBy: Date) => Promise<string>;
   slipMode?: 'cups' | 'pdf';
   log?: (message: string) => void;
 }): Server {
   let changing = false;
   let changingMenu = false;
+  let changingStation = false;
   // Browsers can resend a POST whose connection closed before any reply bytes,
   // so each change carries an ID that is handled at most once.
   const handled = new Set<string>();
@@ -255,14 +262,16 @@ export function createAdminApp({
       const adminSession = await auth.session(token);
       if (
         ['GET', 'HEAD'].includes(req.method ?? '') &&
-        (path === '/' || path === '/menu')
+        (path === '/' || path === '/menu' || path === '/station')
       ) {
         let html: string;
         if (adminSession) {
           html =
             path === '/'
               ? adminPage(nonce, origin.host)
-              : menuPage(nonce, origin.host);
+              : path === '/menu'
+                ? menuPage(nonce, origin.host)
+                : stationPage(nonce, origin.host);
         } else {
           const hasPasskeys = await auth.hasPasskeys().catch(() => false);
           html = adminLoginPage({ nonce, host: origin.host, hasPasskeys });
@@ -539,6 +548,143 @@ export function createAdminApp({
           json(200, menuBody(result));
         } finally {
           changingMenu = false;
+        }
+        return;
+      }
+      if (req.method === 'GET' && path === adminStationPath) {
+        let current;
+        try {
+          current = await station.status();
+        } catch {
+          json(503, {
+            error: 'Database unavailable. Check Postgres on the station.',
+          });
+          return;
+        }
+        json(200, current);
+        return;
+      }
+      if (req.method === 'POST' && path === adminStationPath) {
+        if (!sameOrigin()) return;
+        const body = (await readJson(req, 1024)) as {
+          command?: unknown;
+          enabled?: unknown;
+          confirm?: unknown;
+          requestId?: unknown;
+        } | null;
+        const command = body?.command;
+        const requestId = body?.requestId;
+        if (
+          typeof requestId !== 'string' ||
+          !/^[A-Za-z0-9_-]{16,100}$/.test(requestId)
+        )
+          throw new BadRequest(
+            400,
+            'Use the station page’s buttons. Nothing changed.',
+          );
+        if (command === 'setTracking') {
+          if (typeof body?.enabled !== 'boolean')
+            throw new BadRequest(
+              400,
+              'Choose whether the queue should be on or off. Nothing changed.',
+            );
+        } else if (
+          (command !== 'resetNumbers' && command !== 'resetTally') ||
+          body?.confirm !== true
+        ) {
+          throw new BadRequest(
+            400,
+            'Confirm the reset before continuing. Nothing changed.',
+          );
+        }
+        if (handled.has(requestId)) {
+          json(409, {
+            error:
+              'The station already received this request, so it wasn’t repeated. Check station status before trying again.',
+          });
+          return;
+        }
+        if (changingStation) {
+          json(409, {
+            error:
+              'Another station change is still running. Nothing new was sent; wait for its result.',
+          });
+          return;
+        }
+        changingStation = true;
+        handled.add(requestId);
+        if (handled.size > 200) handled.delete(handled.values().next().value!);
+        const action =
+          command === 'setTracking'
+            ? `queue ${body!.enabled ? 'enable' : 'disable'}`
+            : command === 'resetNumbers'
+              ? 'order number reset'
+              : 'taco tally reset';
+        try {
+          if (command === 'setTracking') {
+            let next;
+            try {
+              next = await station.setTracking(body!.enabled as boolean);
+            } catch {
+              log(`Station ${action} by ${actor} was not confirmed.`);
+              json(503, {
+                error:
+                  'The station couldn’t confirm the change. Check station status before trying again. Nothing was retried.',
+              });
+              return;
+            }
+            log(`Station ${action} by ${actor}.`);
+            json(200, { kind: 'tracking', ...next });
+            return;
+          }
+          if (command === 'resetNumbers') {
+            let result;
+            try {
+              result = await station.resetNumbers();
+            } catch (error) {
+              if (error instanceof NumberingRefused) {
+                json(409, { error: error.message });
+                return;
+              }
+              log(`Station ${action} by ${actor} was not confirmed.`);
+              json(503, {
+                error:
+                  'The station couldn’t confirm the reset. Check station status before trying again. Nothing was retried.',
+              });
+              return;
+            }
+            log(`Station ${action} by ${actor}.`);
+            json(200, {
+              kind: 'resetNumbers',
+              ...result.status,
+              previousLastNumber: result.lastNumber,
+              completedOpen: result.completedOpen,
+            });
+            return;
+          }
+          let result;
+          try {
+            result = await station.resetTally();
+          } catch (error) {
+            if (error instanceof NumberingRefused) {
+              json(409, { error: error.message });
+              return;
+            }
+            log(`Station ${action} by ${actor} was not confirmed.`);
+            json(503, {
+              error:
+                'The station couldn’t confirm the reset. Check station status before trying again. Nothing was retried.',
+            });
+            return;
+          }
+          log(`Station ${action} by ${actor}.`);
+          json(200, {
+            kind: 'resetTally',
+            ...result.status,
+            previousTacos: result.previousTacos,
+          });
+        } finally {
+          changingStation = false;
         }
         return;
       }

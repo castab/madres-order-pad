@@ -17,6 +17,7 @@ import {
 } from './access-admin';
 import { createAdminApp, listenAdmin } from './admin-http';
 import { PostgresAdminAuth } from './admin-auth';
+import { PostgresStationSettings } from './station-settings';
 import {
   parseTrackingEnabled,
   parseDatabaseUrl,
@@ -35,9 +36,7 @@ const port = Number(process.env.ORDER_PAD_PORT ?? '4176');
 if (!Number.isInteger(port) || port < 1024 || port > 65535)
   throw new Error('Invalid local port.');
 const adminConfig = parseAdminConfig(process.env, origin, printMode, port);
-const trackingEnabled = parseTrackingEnabled(
-  process.env.ORDER_PAD_TRACKING_ENABLED,
-);
+parseTrackingEnabled(process.env.ORDER_PAD_TRACKING_ENABLED);
 const root = await realpath(resolve('build'));
 const font = parseFont(process.env.ORDER_PAD_FONT, printMode);
 const pdfOutput =
@@ -81,6 +80,7 @@ await station.check();
 const menu = new PostgresMenu(database);
 const printing = new Printing(output, station, font);
 const orders = new Orders(new PostgresOrderRepository(database), captureFrom);
+const stationSettings = new PostgresStationSettings(database, orders);
 const server = createApp({
   origin,
   port,
@@ -88,7 +88,7 @@ const server = createApp({
   cups: output,
   printing,
   orders,
-  trackingEnabled,
+  trackingEnabled: () => stationSettings.trackingEnabled(),
   station,
   menu,
   auth,
@@ -112,6 +112,7 @@ const admin =
           revoke: (target) => revokeAccess(database, target),
         },
         menu,
+        station: stationSettings,
         slip: (code, redeemBy) => printAccessSlip(output, code, redeemBy, font),
         slipMode: printMode,
         assets: root,

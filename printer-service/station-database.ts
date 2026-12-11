@@ -226,18 +226,19 @@ export class PostgresStationRepository
           break;
         case 'startOrder': {
           const { attempt } = command;
-          if (current.submittedTicketId || attempt.reprint || attempt.result)
+          if (current.submittedTicketId || attempt.reprint)
             throw new StationConflict('Invalid first order intent.');
           await tx.$queryRaw`SELECT pg_advisory_xact_lock(721404)::text`;
           const next = (await highestNumber(tx)) + 1n;
           const reference = String(next);
+          const [{ id: ticketId }] = await tx.$queryRaw<{ id: string }[]>`
+            SELECT uuidv7()::text AS id`;
           const prepared = prepareDraftForPrint(current);
-          const ticket = draftTicket(
-            prepared,
-            attempt.ticketId,
-            this.now(),
-            reference,
-          );
+          const ticket = draftTicket(prepared, ticketId, this.now(), reference);
+          const committedAttempt = parseAttempt({
+            ...attempt,
+            ticketId: ticket.id,
+          });
           draft = parseDraft({
             ...prepared,
             reference: ticket.reference,
@@ -251,7 +252,7 @@ export class PostgresStationRepository
           if (await tx.ticket.findUnique({ where: { id: ticket.id } }))
             throw new StationConflict('Order already exists.');
           await this.ticket(tx, ticket, station.id);
-          await this.start(tx, attempt);
+          await this.start(tx, committedAttempt);
           latest = ticket.id;
           if (ticket.createdAt < this.captureFrom)
             throw new StationConflict(

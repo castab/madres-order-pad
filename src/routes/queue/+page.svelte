@@ -38,6 +38,7 @@
   let checkingFeatures = false;
   let featuresController: AbortController | undefined;
   let ageTimer: ReturnType<typeof setInterval> | undefined;
+  let disabledTimer: ReturnType<typeof setInterval> | undefined;
   const open = $derived(sortOrders(orders, 'open'));
   const done = $derived(sortOrders(orders, 'done').slice(0, 8));
   const tacoCount = $derived(
@@ -161,7 +162,15 @@
         loaded = false;
         connectionError = '';
         actionError = '';
+        if (!disabledTimer) {
+          disabledTimer = setInterval(() => {
+            if (document.visibilityState !== 'hidden')
+              void checkFeatures(false);
+          }, 5000);
+        }
       } else if (!feed) {
+        clearInterval(disabledTimer);
+        disabledTimer = undefined;
         feed = new QueueFeed((state) => {
           orders = state.orders;
           loaded = state.loaded;
@@ -212,6 +221,7 @@
       stopped = true;
       feed?.stop();
       clearInterval(ageTimer);
+      clearInterval(disabledTimer);
       featuresController?.abort();
       window.removeEventListener('online', refresh);
     };

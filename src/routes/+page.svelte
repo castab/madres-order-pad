@@ -384,8 +384,10 @@
       if (viewState.phase !== 'ready' && !recovering) return;
       healthRunning = true;
       try {
-        const menuRevision = await store!.check();
-        if (!cancelled && (!menu || menuRevision !== menu.revision))
+        const health = await store!.check();
+        if (!cancelled && typeof health.trackingEnabled === 'boolean')
+          trackingEnabled = health.trackingEnabled;
+        if (!cancelled && (!menu || health.menuRevision !== menu.revision))
           await refreshMenu();
         if (recovering && !cancelled) {
           await session.recover();

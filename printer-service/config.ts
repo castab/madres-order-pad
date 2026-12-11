@@ -1,9 +1,9 @@
 import { isAbsolute } from 'node:path';
 
-/** Omission preserves existing deployments; typos must not silently change behavior. */
+/** Optional legacy env check; queue tracking defaults to off and is managed in the admin console. */
 export function parseTrackingEnabled(value: string | undefined): boolean {
-  if (value === undefined || value === 'true') return true;
-  if (value === 'false') return false;
+  if (value === undefined || value === 'false') return false;
+  if (value === 'true') return true;
   throw new Error('ORDER_PAD_TRACKING_ENABLED must be true or false.');
 }
 
