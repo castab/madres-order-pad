@@ -267,7 +267,6 @@ describe('successive orders and draft recovery', () => {
     await expect(
       store.startOrder({
         id: 'new-attempt',
-        ticketId: saved!.ticket.id,
         mode: 'simulated',
         reprint: false,
         startedAt: saved!.ticket.createdAt,

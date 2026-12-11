@@ -278,6 +278,7 @@ it('captures with tracking off, excludes pre-cutoff tickets, and blocks prints d
     };
   }
   const live = await serve(new Orders(repository, cutoff, () => cutoff));
+  let committedId = '';
   try {
     const old = {
       ...ticket,
@@ -315,6 +316,7 @@ it('captures with tracking off, excludes pre-cutoff tickets, and blocks prints d
       })
     ).body;
     const committedTicket = state.saved.ticket;
+    committedId = committedTicket.id;
     expect(
       (
         await live.send('/api/print', {
@@ -324,18 +326,23 @@ it('captures with tracking off, excludes pre-cutoff tickets, and blocks prints d
         })
       ).body.result.status,
     ).toBe('accepted');
-    expect((await live.send(`/api/orders/${ticket.id}/done`, {})).status).toBe(
-      200,
-    );
+    expect(
+      (await live.send(`/api/orders/${committedTicket.id}/done`, {})).status,
+    ).toBe(200);
     expect((await live.send('/api/orders')).status).toBe(404);
     expect(
-      (await live.send(`/api/orders/${ticket.id}/reopen`, {})).status,
+      (await live.send(`/api/orders/${committedTicket.id}/reopen`, {})).status,
     ).toBe(200);
     state = (
       await live.send('/api/station', {
         operation: 'startAttempt',
         revision: state.revision,
-        attempt: { ...firstAttempt, id: 'second', reprint: true },
+        attempt: {
+          ...firstAttempt,
+          id: 'second',
+          ticketId: committedTicket.id,
+          reprint: true,
+        },
       })
     ).body;
     expect(
@@ -372,7 +379,7 @@ it('captures with tracking off, excludes pre-cutoff tickets, and blocks prints d
         })
       ).status,
     ).toBe(503);
-    expect(prints).toEqual([ticket.id, ticket.id]);
+    expect(prints).toEqual([committedId, committedId]);
   } finally {
     await offline.close();
     await unavailable.$disconnect();
@@ -422,23 +429,22 @@ it('never counts a reprint in the tally', async () => {
       plates: [{ lines: [{ protein: 'Asada', quantity: 3 }], sides: [] }],
     },
   });
-  const attempt = (id: string, reprint: boolean) => ({
-    id,
-    ticketId: 'tally-ticket',
-    startedAt: cutoff,
-    reprint,
-    mode: 'linux-cups' as const,
-  });
   snapshot = await station.mutate({
     revision: snapshot.revision,
     operation: 'startOrder',
-    attempt: attempt('first', false),
+    attempt: {
+      id: 'first',
+      startedAt: cutoff,
+      reprint: false,
+      mode: 'linux-cups',
+    },
   });
+  const first = snapshot.saved!.attempts[0];
   snapshot = await station.mutate({
     revision: snapshot.revision,
     operation: 'finishAttempt',
     attempt: {
-      ...attempt('first', false),
+      ...first,
       completedAt: cutoff,
       result: {
         status: 'failed',
@@ -451,7 +457,13 @@ it('never counts a reprint in the tally', async () => {
   await station.mutate({
     revision: snapshot.revision,
     operation: 'startAttempt',
-    attempt: attempt('second', true),
+    attempt: {
+      id: 'second',
+      ticketId: snapshot.saved!.ticket.id,
+      startedAt: cutoff,
+      reprint: true,
+      mode: 'linux-cups',
+    },
   });
   const orders = new Orders(repository, cutoff, () => cutoff);
   expect(await orders.tally(cutoff)).toMatchObject({

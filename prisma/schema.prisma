@@ -24,6 +24,10 @@ model Station {
   menuRevision BigInt @default(0) @map("menu_revision")
   /// Numbering counts only order events after this one; reset-numbers moves it.
   numbersAfterEvent BigInt @default(0) @map("numbers_after_event")
+  /// Today's taco tally counts only submitted events after this one; reset-tally moves it.
+  tallyAfterEvent BigInt @default(0) @map("tally_after_event")
+  /// Whether the On the Grill queue screen is enabled; toggled from the admin console.
+  trackingEnabled Boolean @default(false) @map("tracking_enabled")
   @@map("station")
 }
 

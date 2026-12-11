@@ -64,6 +64,14 @@ export interface PrintAttempt {
   readonly result?: PrintAttemptResult;
   readonly completedAt?: string;
 }
+/** First-order print intent sent before Postgres allocates the ticket's UUIDv7 ID. */
+export interface StartOrderAttempt {
+  readonly id: string;
+  readonly startedAt: string;
+  readonly mode: TicketPrinter['mode'] | 'star-usb';
+  readonly reprint: false;
+  readonly customerCopy?: true;
+}
 
 /** Reject malformed outcomes before using database or transport data. */
 export function parseAttemptResult(value: unknown): PrintAttemptResult {
@@ -104,6 +112,32 @@ export function parseAttemptResult(value: unknown): PrintAttemptResult {
     code: v.code,
     simulated: v.simulated,
     message: v.message,
+  });
+}
+export function parseStartOrderAttempt(value: unknown): StartOrderAttempt {
+  if (!value || typeof value !== 'object')
+    throw new Error('Invalid print attempt.');
+  const v = value as Partial<PrintAttempt>;
+  if (
+    typeof v.id !== 'string' ||
+    !/^[A-Za-z0-9_-]{1,100}$/.test(v.id) ||
+    !['simulated', 'star-passprnt', 'star-usb', 'linux-cups'].includes(
+      v.mode as string,
+    ) ||
+    v.reprint !== false ||
+    (v.customerCopy !== undefined && typeof v.customerCopy !== 'boolean') ||
+    typeof v.startedAt !== 'string' ||
+    !Number.isFinite(Date.parse(v.startedAt)) ||
+    v.completedAt !== undefined ||
+    v.result !== undefined
+  )
+    throw new Error('Invalid print attempt.');
+  return Object.freeze({
+    id: v.id,
+    mode: v.mode as StartOrderAttempt['mode'],
+    reprint: false as const,
+    ...(v.customerCopy ? { customerCopy: true as const } : {}),
+    startedAt: v.startedAt,
   });
 }
 export function parseAttempt(value: unknown): PrintAttempt {

@@ -164,7 +164,6 @@ it('shares the station row with the order counter without disturbing numbering',
     operation: 'startOrder',
     attempt: {
       id: 'attempt-1',
-      ticketId: 'ticket-1',
       startedAt: cutoff,
       reprint: false,
       mode: 'linux-cups',

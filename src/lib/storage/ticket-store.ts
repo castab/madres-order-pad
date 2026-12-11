@@ -1,7 +1,12 @@
 import { authFetch } from '../auth/client';
 import { parseTicket, type OrderTicket } from '../tickets/ticket';
 import { parseDraft, type OrderDraft } from '../tickets/order';
-import { parseAttempt, type PrintAttempt } from '../printing/port';
+import {
+  parseAttempt,
+  parseStartOrderAttempt,
+  type PrintAttempt,
+  type StartOrderAttempt,
+} from '../printing/port';
 
 export interface SavedSession {
   readonly ticket: OrderTicket;
@@ -17,7 +22,7 @@ export interface TicketStore {
   ): Promise<PrintAttempt | void>;
   loadDraft(): Promise<OrderDraft | undefined>;
   saveDraft(draft: OrderDraft): Promise<void>;
-  startOrder(attempt: PrintAttempt): Promise<StationSnapshot>;
+  startOrder(attempt: StartOrderAttempt): Promise<StationSnapshot>;
 }
 export interface StationSnapshot {
   readonly revision: number;
@@ -35,7 +40,7 @@ export type StationCommand = { readonly revision: number } & (
     }
   | {
       readonly operation: 'startOrder';
-      readonly attempt: PrintAttempt;
+      readonly attempt: StartOrderAttempt;
     }
 );
 type StationWrite = StationCommand extends infer C
@@ -83,7 +88,7 @@ export function parseStationCommand(value: unknown): StationCommand {
       return Object.freeze({
         ...base,
         operation: input.operation,
-        attempt: parseAttempt(input.attempt),
+        attempt: parseStartOrderAttempt(input.attempt),
       });
     default:
       throw new Error('Invalid station operation.');
@@ -167,13 +172,16 @@ export class DatabaseTicketStore implements TicketStore {
   async startAttempt(attempt: PrintAttempt) {
     await this.write({ operation: 'startAttempt', attempt });
   }
-  async startOrder(attempt: PrintAttempt): Promise<StationSnapshot> {
+  async startOrder(attempt: StartOrderAttempt): Promise<StationSnapshot> {
     await this.write({ operation: 'startOrder', attempt });
     const snapshot = this.snapshot!;
+    const ticket = snapshot.saved?.ticket;
     if (
-      snapshot.saved?.ticket.id !== attempt.ticketId ||
-      snapshot.draft.submittedTicketId !== attempt.ticketId ||
-      !snapshot.saved.attempts.some((a) => a.id === attempt.id && !a.result)
+      !ticket ||
+      snapshot.draft.submittedTicketId !== ticket.id ||
+      !snapshot.saved?.attempts.some(
+        (a) => a.id === attempt.id && a.ticketId === ticket.id && !a.result,
+      )
     )
       throw new Error('Missing committed print intent.');
     return snapshot;
@@ -189,16 +197,24 @@ export class DatabaseTicketStore implements TicketStore {
     if (!saved?.result) throw new Error('Missing saved print outcome.');
     return saved;
   }
-  /** Resolves with the menu revision, so callers can refetch a changed menu. */
-  async check(): Promise<number | undefined> {
+  /** Resolves with the menu revision and queue tracking flag, so builders pick up admin changes. */
+  async check(): Promise<{
+    readonly menuRevision?: number;
+    readonly trackingEnabled?: boolean;
+  }> {
     const response = await this.send('/api/database', {
       cache: 'no-store',
       signal: AbortSignal.timeout(5000),
     });
     const body = response.ok ? await response.json() : undefined;
     if (body?.ready !== true) throw new Error('Database unavailable.');
-    return Number.isSafeInteger(body.menuRevision)
-      ? body.menuRevision
-      : undefined;
+    return {
+      ...(Number.isSafeInteger(body.menuRevision)
+        ? { menuRevision: body.menuRevision }
+        : {}),
+      ...(typeof body.trackingEnabled === 'boolean'
+        ? { trackingEnabled: body.trackingEnabled }
+        : {}),
+    };
   }
 }

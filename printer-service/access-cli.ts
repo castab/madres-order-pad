@@ -17,7 +17,8 @@ import {
   revokeAdminAuth,
 } from './admin-auth';
 import { Cups } from './cups';
-import { resetOrderNumbers } from './numbering';
+import { resetOrderNumbers, resetTacoTally } from './numbering';
+import { tallyDayStart } from '../src/lib/orders/tally';
 import { PdfOutput } from './output';
 import { accessExpiry } from './receipt';
 import { formatAccessCode, MINT_LIMIT } from '../src/lib/auth/model';
@@ -28,13 +29,14 @@ try {
   const args = process.argv.slice(2);
   const noPrint = args.includes('--no-print');
   const [command, ...extra] = args.filter((arg) => arg !== '--no-print');
-  const usage = `Usage: npm run access -- <mint [1-${MINT_LIMIT}] [--no-print]|status|revoke|reset-numbers|admin-enroll [label]|admin-status|admin-revoke <id|all>>`;
+  const usage = `Usage: npm run access -- <mint [1-${MINT_LIMIT}] [--no-print]|status|revoke|reset-numbers|reset-tally|admin-enroll [label]|admin-status|admin-revoke <id|all>>`;
   if (
     ![
       'mint',
       'status',
       'revoke',
       'reset-numbers',
+      'reset-tally',
       'admin-enroll',
       'admin-status',
       'admin-revoke',
@@ -144,9 +146,20 @@ try {
       }
     }
   } else if (command === 'reset-numbers') {
-    const { last } = await resetOrderNumbers(database);
+    const { last, completedOpen } = await resetOrderNumbers(database);
+    const closedNote = completedOpen
+      ? ` Closed ${plural(completedOpen, 'uncompleted order')} recorded while the queue was off.`
+      : '';
     console.log(
-      `Order numbers and today’s taco tally start over: the next order is #0001 (the last was #${String(last).padStart(4, '0')}). Printed tickets, reprints and the queue are unchanged.`,
+      `Order numbers start over: the next order is #0001 (the last was #${String(last).padStart(4, '0')}).${closedNote} Today’s taco tally, printed tickets and order history are unchanged.`,
+    );
+  } else if (command === 'reset-tally') {
+    const { previousTacos } = await resetTacoTally(
+      database,
+      tallyDayStart(new Date()).toISOString(),
+    );
+    console.log(
+      `Today’s taco tally starts over at 0 (it was ${plural(previousTacos, 'taco')}). Order numbers, printed tickets and order history are unchanged.`,
     );
   } else if (command === 'revoke') {
     const result = await revokeAccess(database, 'all');

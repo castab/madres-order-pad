@@ -76,7 +76,7 @@ export function createApp({
   cups,
   printing,
   orders,
-  trackingEnabled = true,
+  trackingEnabled = false,
   station,
   menu,
   auth,
@@ -103,11 +103,15 @@ export function createApp({
   menu: MenuSource;
   auth: Authentication;
   proxy?: 'direct' | 'cloudflare';
-  trackingEnabled?: boolean;
+  trackingEnabled?: boolean | (() => Promise<boolean> | boolean);
   pdfOutput?: Pick<PdfOutput, 'check' | 'read'>;
   /** The service clock; the tally day starts at 04:00 in its time zone. */
   now?: () => Date;
 }) {
+  const isTrackingEnabled = async () =>
+    typeof trackingEnabled === 'function'
+      ? await trackingEnabled()
+      : trackingEnabled;
   const streams = new Set<OrderStream>();
   const server = createServer(async (req, res) => {
     const nonce = randomBytes(18).toString('base64');
@@ -279,17 +283,21 @@ export function createApp({
         if (!existingBrowser) setCookie(browserCookie, browser!, 31536000);
       }
       if (req.method === 'GET' && path === '/api/database') {
-        // Builders poll this every few seconds; the revision tells them to refetch the menu.
+        // Builders poll this every few seconds; it reports menu changes and queue visibility.
         let menuRevision;
+        let tracking;
         try {
-          menuRevision = await menu.revision();
+          [menuRevision, tracking] = await Promise.all([
+            menu.revision(),
+            isTrackingEnabled(),
+          ]);
         } catch {
           json(503, {
             error: 'Database unavailable. Restore Postgres and reload.',
           });
           return;
         }
-        json(200, { ready: true, menuRevision });
+        json(200, { ready: true, menuRevision, trackingEnabled: tracking });
         return;
       }
       if (req.method === 'GET' && path === '/api/menu') {
@@ -350,7 +358,13 @@ export function createApp({
         return;
       }
       if (req.method === 'GET' && path === '/api/features') {
-        json(200, { trackingEnabled });
+        try {
+          json(200, { trackingEnabled: await isTrackingEnabled() });
+        } catch {
+          json(503, {
+            error: 'Database unavailable. Restore Postgres and reload.',
+          });
+        }
         return;
       }
       // The taco tally is not the queue, so order tracking does not hide it.
@@ -366,14 +380,24 @@ export function createApp({
       }
       if (
         req.method === 'GET' &&
-        !trackingEnabled &&
         (path === '/api/orders' || path.startsWith('/api/orders/'))
       ) {
-        json(404, {
-          error: 'Order tracking is disabled.',
-          code: trackingDisabledCode,
-        });
-        return;
+        let enabled;
+        try {
+          enabled = await isTrackingEnabled();
+        } catch {
+          json(503, {
+            error: 'Database unavailable. Restore Postgres and reload.',
+          });
+          return;
+        }
+        if (!enabled) {
+          json(404, {
+            error: 'Order tracking is disabled.',
+            code: trackingDisabledCode,
+          });
+          return;
+        }
       }
       if (req.method === 'GET' && path === '/api/orders/events') {
         if (

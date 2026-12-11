@@ -104,11 +104,16 @@ dialog .row{justify-content:flex-end;margin-top:4px}
 .choice-buttons{display:flex;gap:6px;flex-wrap:wrap}
 button.icon{min-width:44px;padding:0 12px;font-size:16px;letter-spacing:0}
 .desc{font:400 13px/1.5 var(--font-sans);color:var(--ink-500);overflow-wrap:anywhere}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
+.metric{padding:12px;border-radius:var(--radius-input);background:var(--barro-tan-50);display:flex;flex-direction:column;gap:2px}
+.metric-value{font:700 22px/1.15 var(--font-mono);color:var(--luna-brown-900)}
+.metric-label{font:600 11px/1.3 var(--font-sans);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-500)}
 `;
 
 const pages = [
   { href: '/', label: 'Access codes' },
   { href: '/menu', label: 'Menu' },
+  { href: '/station', label: 'Station' },
 ] as const;
 
 /** One admin page; `body` and `script` are trusted markup built by this service. */
@@ -186,7 +191,7 @@ ${adminStyles}</style>
 <h2>Sign in with passkey</h2>
 <p class="detail">${
     hasPasskeys
-      ? 'Use Face ID, Touch ID or your device passkey to manage access codes and the menu.'
+      ? 'Use Face ID, Touch ID or your device passkey to manage access codes, the menu and station controls.'
       : 'No admin passkey is registered on this station yet. Mint a one-time setup code on the station terminal with <code>admin-enroll</code> and register this device below.'
   }</p>
 </div>

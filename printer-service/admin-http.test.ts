@@ -9,11 +9,13 @@ import {
   adminAccessPath,
   adminCookieName,
   adminMenuPath,
+  adminStationPath,
   createAdminApp,
   listenAdmin,
 } from './admin-http';
 import { MemoryAdminAuth } from '../tests/helpers/admin-auth';
 import { MemoryMenu } from '../tests/helpers/menu';
+import { MemoryStationSettings } from '../tests/helpers/station-settings';
 import { AccessRefused, type MintedCode } from './access-admin';
 
 const origin = new URL('https://orders-admin.madrestacoshop.com');
@@ -74,6 +76,7 @@ async function admin(
   access = fakeAccess(),
   slip = vi.fn(async (code: string, _redeemBy: Date) => `Star_TSP143-${code}`),
   menu: Pick<MemoryMenu, 'load' | 'change'> = new MemoryMenu(),
+  station = new MemoryStationSettings(),
 ) {
   const auth = new MemoryAdminAuth(origin);
   const { token } = auth.seedSession('Owner phone');
@@ -83,6 +86,7 @@ async function admin(
     auth,
     access,
     menu,
+    station,
     slip,
     assets: 'static',
     log,
@@ -168,7 +172,22 @@ async function admin(
     body: unknown,
     headers: Record<string, string | string[] | undefined> = {},
   ) => post(body, headers, adminMenuPath);
-  return { auth, access, menu, slip, log, send, post, postMenu };
+  const postStation = (
+    body: unknown,
+    headers: Record<string, string | string[] | undefined> = {},
+  ) => post(body, headers, adminStationPath);
+  return {
+    auth,
+    access,
+    menu,
+    station,
+    slip,
+    log,
+    send,
+    post,
+    postMenu,
+    postStation,
+  };
 }
 
 describe('passkey admin listener', () => {
@@ -719,6 +738,158 @@ describe('passkey menu admin', () => {
   });
 });
 
+describe('passkey admin station controls', () => {
+  it('serves the Station tab and returns current station status', async () => {
+    const station = new MemoryStationSettings({
+      trackingEnabled: false,
+      lastNumber: 4,
+      openOrders: 2,
+      tacosToday: 18,
+    });
+    const { send } = await admin(undefined, undefined, undefined, station);
+    const page = await send('/station');
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('Station controls');
+    expect(page.body).toContain('aria-current="page">Station</a>');
+    const status = await send(adminStationPath);
+    expect(status.status).toBe(200);
+    expect(JSON.parse(status.body)).toEqual({
+      trackingEnabled: false,
+      lastNumber: 4,
+      nextNumber: 5,
+      openOrders: 2,
+      tacosToday: 18,
+    });
+  });
+
+  it('toggles queue tracking and logs the actor', async () => {
+    const { postStation, log } = await admin();
+    const enable = await postStation({ command: 'setTracking', enabled: true });
+    expect(enable.status).toBe(200);
+    expect(JSON.parse(enable.body)).toMatchObject({
+      kind: 'tracking',
+      trackingEnabled: true,
+    });
+    expect(log).toHaveBeenCalledWith(`Station queue enable by ${actor}.`);
+    const disable = await postStation({
+      command: 'setTracking',
+      enabled: false,
+    });
+    expect(disable.status).toBe(200);
+    expect(JSON.parse(disable.body)).toMatchObject({
+      kind: 'tracking',
+      trackingEnabled: false,
+    });
+    expect(log).toHaveBeenCalledWith(`Station queue disable by ${actor}.`);
+  });
+
+  it('requires confirmation and enforces refusal and once-only request IDs on reset', async () => {
+    const station = new MemoryStationSettings({
+      trackingEnabled: true,
+      lastNumber: 5,
+      openOrders: 1,
+      tacosToday: 12,
+    });
+    const { postStation, log } = await admin(
+      undefined,
+      undefined,
+      undefined,
+      station,
+    );
+    expect(
+      (await postStation({ command: 'resetNumbers', confirm: false })).status,
+    ).toBe(400);
+    const refused = await postStation({
+      command: 'resetNumbers',
+      confirm: true,
+    });
+    expect(refused.status).toBe(409);
+    expect(JSON.parse(refused.body).error).toContain('1 order is still open');
+
+    station.setState({ openOrders: 0 });
+    const requestId = randomUUID();
+    const reset = await postStation({
+      command: 'resetNumbers',
+      confirm: true,
+      requestId,
+    });
+    expect(reset.status).toBe(200);
+    expect(JSON.parse(reset.body)).toEqual({
+      kind: 'resetNumbers',
+      previousLastNumber: 5,
+      lastNumber: 0,
+      completedOpen: 0,
+      trackingEnabled: true,
+      nextNumber: 1,
+      openOrders: 0,
+      tacosToday: 12,
+    });
+    expect(log).toHaveBeenCalledWith(`Station order number reset by ${actor}.`);
+    const repeat = await postStation({
+      command: 'resetNumbers',
+      confirm: true,
+      requestId,
+    });
+    expect(repeat.status).toBe(409);
+    expect(JSON.parse(repeat.body).error).toContain('already received');
+
+    // Resetting the taco tally is a separate confirmed action.
+    expect(
+      (await postStation({ command: 'resetTally', confirm: false })).status,
+    ).toBe(400);
+    const tallyReset = await postStation({
+      command: 'resetTally',
+      confirm: true,
+    });
+    expect(tallyReset.status).toBe(200);
+    expect(JSON.parse(tallyReset.body)).toEqual({
+      kind: 'resetTally',
+      previousTacos: 12,
+      trackingEnabled: true,
+      lastNumber: 0,
+      nextNumber: 1,
+      openOrders: 0,
+      tacosToday: 0,
+    });
+    expect(log).toHaveBeenCalledWith(`Station taco tally reset by ${actor}.`);
+    const tallyAgain = await postStation({
+      command: 'resetTally',
+      confirm: true,
+    });
+    expect(tallyAgain.status).toBe(409);
+    expect(JSON.parse(tallyAgain.body).error).toContain('already 0');
+  });
+
+  it('rejects concurrent station changes', async () => {
+    const station = new MemoryStationSettings();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const real = station.setTracking.bind(station);
+    vi.spyOn(station, 'setTracking').mockImplementation(async (enabled) => {
+      await gate;
+      return real(enabled);
+    });
+    const { postStation } = await admin(
+      undefined,
+      undefined,
+      undefined,
+      station,
+    );
+    const first = postStation({ command: 'setTracking', enabled: true });
+    await vi.waitFor(() =>
+      expect(station.setTracking).toHaveBeenCalledTimes(1),
+    );
+    const second = await postStation({
+      command: 'setTracking',
+      enabled: false,
+    });
+    expect(second.status).toBe(409);
+    expect(JSON.parse(second.body).error).toContain('still running');
+    release();
+    expect((await first).status).toBe(200);
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('listenAdmin socket', () => {
   const server = () =>
     createAdminApp({
@@ -726,6 +897,7 @@ describe.skipIf(process.platform === 'win32')('listenAdmin socket', () => {
       auth: new MemoryAdminAuth(origin),
       access: fakeAccess(),
       menu: new MemoryMenu(),
+      station: new MemoryStationSettings(),
       slip: vi.fn(),
     });
 

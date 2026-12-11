@@ -42,7 +42,7 @@ it('allows only loopback HTTP origins in PDF mode', () => {
 });
 
 it.each([
-  [undefined, true],
+  [undefined, false],
   ['true', true],
   ['false', false],
 ] as const)('reads the tracking setting %s as %s', (value, enabled) => {

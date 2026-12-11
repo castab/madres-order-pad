@@ -25,7 +25,7 @@ afterEach(async () => {
   for (const close of closers.splice(0).reverse()) await close();
 });
 async function app(
-  trackingEnabled = true,
+  trackingEnabled: boolean | (() => Promise<boolean> | boolean) = true,
   authentication: Authentication = testAuth(),
   proxy: 'direct' | 'cloudflare' = 'direct',
   pdfMode = false,
@@ -308,8 +308,12 @@ it('rejects unrelated hosts, foreign/missing origins, non-JSON and invalid/overs
 });
 it('correlates a same-origin submission and prevents file escape', async () => {
   const { send, print } = await app();
-  await capture(send);
-  const result = await send('/api/print', payload, headers);
+  const captured = await capture(send);
+  const result = await send(
+    '/api/print',
+    JSON.stringify({ ...JSON.parse(payload), ticket: captured }),
+    headers,
+  );
   expect(result.cache).toBe('no-store');
   expect(JSON.parse(result.body).attemptId).toBe('attempt-1');
   expect(print).toHaveBeenCalledTimes(1);
@@ -391,22 +395,26 @@ it('first USB submission registers even a failed/unknown result; reprints never 
     headers,
   );
   expect(JSON.parse((await send('/api/orders')).body).orders).toEqual([]);
-  await capture(send);
-  await send('/api/print', payload, headers);
+  const captured = await capture(send);
+  const firstPayload = JSON.stringify({
+    ...JSON.parse(payload),
+    ticket: captured,
+  });
+  await send('/api/print', firstPayload, headers);
   const initial = JSON.parse((await send('/api/orders')).body).orders;
   expect(initial).toHaveLength(1);
   await registerReprint(send, 'reprint-open');
-  await send('/api/print', reprint('reprint-open'), headers);
+  await send('/api/print', reprint('reprint-open', captured), headers);
   expect(JSON.parse((await send('/api/orders')).body).orders).toEqual(initial);
-  await send('/api/orders/ticket-1/done', '{}', headers);
+  await send(`/api/orders/${captured.id}/done`, '{}', headers);
   const completed = JSON.parse((await send('/api/orders')).body).orders;
   await registerReprint(send, 'reprint-done');
-  await send('/api/print', reprint('reprint-done'), headers);
+  await send('/api/print', reprint('reprint-done', captured), headers);
   expect(JSON.parse((await send('/api/orders')).body).orders).toEqual(
     completed,
   );
   // Repeated first submission is also an idempotent no-op after completion.
-  await send('/api/print', payload, headers);
+  await send('/api/print', firstPayload, headers);
   expect(JSON.parse((await send('/api/orders')).body).orders).toEqual(
     completed,
   );
@@ -548,11 +556,15 @@ it('streams initial data and durable changes to multiple clients; no-op and repr
   expect(a.response.headers['cache-control']).toContain('no-store');
   expect(a.response.headers['x-accel-buffering']).toBe('no');
   expect(initial).toMatchObject({ revision: 0, orders: [] });
-  await capture(send);
-  await send('/api/print', payload, headers);
+  const captured = await capture(send);
+  const firstPayload = JSON.stringify({
+    ...JSON.parse(payload),
+    ticket: captured,
+  });
+  await send('/api/print', firstPayload, headers);
   expect((await a.next(2)).orders).toHaveLength(1);
   await b.next(2);
-  const result = await send('/api/orders/ticket-1/done', '{}', headers);
+  const result = await send(`/api/orders/${captured.id}/done`, '{}', headers);
   expect(JSON.parse(result.body)).toMatchObject({
     instanceId: initial.instanceId,
     revision: 2,
@@ -563,23 +575,19 @@ it('streams initial data and durable changes to multiple clients; no-op and repr
   await send(
     '/api/print',
     JSON.stringify({
-      ...JSON.parse(payload),
+      ...JSON.parse(firstPayload),
       attemptId: 'reprint',
       reprint: true,
     }),
     headers,
   );
-  await send(
-    '/api/orders',
-    JSON.stringify(JSON.parse(payload).ticket),
-    headers,
-  );
-  await send('/api/orders/ticket-1/done', '{}', headers);
+  await send('/api/orders', JSON.stringify(captured), headers);
+  await send(`/api/orders/${captured.id}/done`, '{}', headers);
   await orders.list();
   expect(a.events).toHaveLength(3);
   expect(b.events).toHaveLength(3);
   a.close();
-  await send('/api/orders/ticket-1/reopen', '{}', headers);
+  await send(`/api/orders/${captured.id}/reopen`, '{}', headers);
   expect((await b.next(4)).orders[0].status).toBe('open');
   const reconnected = await stream(port, { 'Last-Event-ID': 'old' });
   expect(await reconnected.next(1)).toMatchObject({
@@ -675,7 +683,33 @@ it('reports the default enabled flag independently of printer readiness', async 
   expect(features.status).toBe(200);
   expect(features.cache).toBe('no-store');
   expect(JSON.parse(features.body)).toEqual({ trackingEnabled: true });
+  expect(JSON.parse((await send('/api/database')).body)).toMatchObject({
+    ready: true,
+    trackingEnabled: true,
+  });
   expect(check).not.toHaveBeenCalled();
+});
+
+it('reads live queue tracking dynamically from a source function', async () => {
+  let enabled = false;
+  const { send } = await app(() => enabled);
+  expect(JSON.parse((await send('/api/features')).body)).toEqual({
+    trackingEnabled: false,
+  });
+  expect(JSON.parse((await send('/api/database')).body)).toMatchObject({
+    ready: true,
+    trackingEnabled: false,
+  });
+  expect((await send('/api/orders')).status).toBe(404);
+  enabled = true;
+  expect(JSON.parse((await send('/api/features')).body)).toEqual({
+    trackingEnabled: true,
+  });
+  expect(JSON.parse((await send('/api/database')).body)).toMatchObject({
+    ready: true,
+    trackingEnabled: true,
+  });
+  expect((await send('/api/orders')).status).toBe(200);
 });
 
 it('disabled tracking hides reads but captures submissions and transitions without changing prints', async () => {
@@ -703,7 +737,7 @@ it('disabled tracking hides reads but captures submissions and transitions witho
   expect(
     (await send('/api/orders/historical/reopen', '{}', headers)).status,
   ).toBe(200);
-  await capture(send);
+  const captured = await capture(send);
   for (const status of ['accepted', 'failed', 'outcome-unknown'] as const) {
     for (const reprint of [false, true]) {
       const result: PrintAttemptResult = {
@@ -715,7 +749,7 @@ it('disabled tracking hides reads but captures submissions and transitions witho
       print.mockResolvedValueOnce(result);
       const response = await send(
         '/api/print',
-        JSON.stringify({ ...JSON.parse(payload), reprint }),
+        JSON.stringify({ ...JSON.parse(payload), ticket: captured, reprint }),
         headers,
       );
       expect(JSON.parse(response.body).result).toEqual(result);
@@ -774,7 +808,11 @@ it('guards station mutations, validates bodies, and rejects stale revisions with
 it('serves the current menu and its revision, and refuses newly picked choices that left the menu', async () => {
   const { send, station } = await app();
   const database = await send('/api/database');
-  expect(JSON.parse(database.body)).toEqual({ ready: true, menuRevision: 0 });
+  expect(JSON.parse(database.body)).toEqual({
+    ready: true,
+    menuRevision: 0,
+    trackingEnabled: true,
+  });
   const menu = await send('/api/menu');
   expect(menu.cache).toBe('no-store');
   expect(
