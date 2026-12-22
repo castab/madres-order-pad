@@ -12,6 +12,7 @@ import type {
   PrintAttempt,
   PrintAttemptResult,
   PrintReturn,
+  StartOrderAttempt,
   TicketPrinter,
 } from './port';
 
@@ -246,9 +247,8 @@ export class PrintSession {
       this.busy = false;
       throw error;
     }
-    const attempt: PrintAttempt = {
+    const attempt: StartOrderAttempt = {
       id: this.id(),
-      ticketId: this.id(),
       startedAt: this.now(),
       mode: printer.mode,
       reprint: false,
@@ -257,13 +257,11 @@ export class PrintSession {
     this.update({ ...this.state, phase: 'saving' });
     try {
       const snapshot = await this.store.startOrder(attempt);
-      await this.dispatch(
-        printer,
-        snapshot.saved!.ticket,
-        attempt,
-        [],
-        snapshot.draft,
-      );
+      const ticket = snapshot.saved!.ticket;
+      const committed = snapshot.saved!.attempts.find(
+        (a) => a.id === attempt.id,
+      )!;
+      await this.dispatch(printer, ticket, committed, [], snapshot.draft);
     } catch (error) {
       this.update({
         ...this.state,

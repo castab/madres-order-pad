@@ -189,6 +189,11 @@ legend {
 }
 .saved-lines li {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.saved-row {
+  display: flex;
   align-items: stretch;
   gap: 6px;
 }
@@ -196,7 +201,7 @@ legend {
   flex: 1;
   min-width: 0;
   min-height: 60px;
-  padding: 8px 10px 8px 16px;
+  padding: 4px 8px 4px 4px;
   border-radius: var(--radius-card);
   border: 2px solid transparent;
   background: var(--surface-card);
@@ -204,8 +209,35 @@ legend {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
   text-align: left;
+  transition:
+    border-color 120ms ease-out,
+    background-color 120ms ease-out;
+}
+.saved-line.selected {
+  border-color: var(--luna-brown-700);
+  background: color-mix(
+    in oklch,
+    var(--sol-yellow-100) 40%,
+    var(--surface-card)
+  );
+}
+.saved-select {
+  flex: 1;
+  min-width: 44px;
+  min-height: 48px;
+  padding: 4px 4px 4px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  display: flex;
+  align-items: center;
+}
+.saved-select:disabled {
+  opacity: 1;
 }
 .line-stepper {
   flex-shrink: 0;
@@ -309,7 +341,7 @@ legend > span {
 .protein-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 .side-grid {
   display: grid;
@@ -333,34 +365,62 @@ legend > span {
   color: var(--talavera-white);
   font-weight: 600;
 }
-/* Each tap adds a taco, so the badge confirms the count on the active plate. */
+/* Each tap adds a taco, so proteins read as primary tactile tiles distinct from pill modifiers. */
 .protein {
   position: relative;
-  min-height: 64px;
-  padding: 6px 14px;
-  border-radius: var(--radius-pill);
-  border: 1.5px solid var(--luna-brown-300);
+  min-height: 68px;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  border: 2px solid var(--luna-brown-300);
   background: var(--surface-card);
-  color: var(--ink-700);
+  color: var(--text-heading);
   font-size: 18px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   line-height: 1.2;
-  transition: transform 80ms ease-out;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  box-shadow:
+    0 3px 0 var(--luna-brown-100),
+    var(--shadow-sm);
+  transition:
+    transform 80ms ease-out,
+    box-shadow 80ms ease-out,
+    background-color 120ms ease-out,
+    border-color 120ms ease-out;
+}
+@media (hover: hover) {
+  .protein:hover:not(:disabled) {
+    border-color: var(--luna-brown-700);
+    background: var(--talavera-white);
+  }
 }
 .protein:active:not(:disabled) {
-  transform: scale(0.96);
+  transform: translateY(2px) scale(0.98);
+  box-shadow: none;
   background: var(--barro-tan-50);
 }
 .protein.added {
-  border: 2px solid var(--luna-brown-700);
+  border-color: var(--luna-brown-700);
+  background: color-mix(
+    in oklch,
+    var(--sol-yellow-100) 45%,
+    var(--surface-card)
+  );
+  box-shadow:
+    0 3px 0 var(--sol-yellow-300),
+    var(--shadow-sm);
 }
 .protein-count {
   position: absolute;
-  top: -8px;
-  right: -4px;
+  top: 8px;
+  right: 8px;
   min-width: 28px;
   height: 28px;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: var(--radius-pill);
   background: var(--luna-brown-700);
   color: var(--talavera-white);
@@ -370,29 +430,74 @@ legend > span {
   display: grid;
   place-items: center;
 }
-/* Toppings default to on; a left-off topping is the exception to notice. */
+/* Inline toppings editor expands directly under the line being customized. */
+.inline-toppings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 14px;
+  background: var(--surface-card);
+  border: 1.5px solid var(--luna-brown-300);
+  box-shadow: var(--shadow-sm);
+}
+.inline-toppings.changed {
+  background: color-mix(
+    in oklch,
+    var(--state-danger-tint) 38%,
+    var(--surface-card)
+  );
+  border-color: color-mix(in oklch, var(--state-danger) 40%, transparent);
+}
+.topping-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.scope-buttons {
+  display: flex;
+  gap: 6px;
+}
+.scope-pill {
+  min-width: 68px;
+  min-height: 44px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--luna-brown-300);
+  background: var(--surface-card);
+  color: var(--luna-brown-900);
+  font-size: 14px;
+  font-weight: 600;
+}
+.scope-pill[aria-pressed='true'] {
+  border-color: var(--luna-brown-900);
+  background: var(--luna-brown-700);
+  color: var(--talavera-white);
+}
 .topping-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-.toppings.changed legend > span {
-  color: var(--state-danger);
-  font-weight: 600;
-}
 .topping {
-  min-height: 48px;
+  min-height: 44px;
+  padding: 6px 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  font-size: 15px;
+  gap: 6px;
+  font-size: 14px;
 }
 .topping[aria-pressed='true'] {
   border: 1.5px solid var(--luna-brown-300);
-  background: var(--barro-tan-50);
+  background: var(--surface-card);
   color: var(--luna-brown-900);
-  font-weight: 600;
+  font-weight: 500;
 }
 .topping[aria-pressed='false'] {
   border: 2px solid var(--state-danger);
@@ -401,18 +506,45 @@ legend > span {
   font-weight: 600;
   text-decoration: line-through;
 }
+.topping.mixed,
+.topping[aria-pressed='mixed'] {
+  border: 2px dashed var(--sol-yellow-700);
+  background: var(--surface-accent);
+  color: var(--luna-brown-900);
+  font-weight: 600;
+}
+.mixed-tag {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sol-yellow-700);
+}
 .topping-reset {
-  min-height: 48px;
+  min-height: 44px;
+  padding: 6px 10px;
   border-radius: var(--radius-pill);
   border: 1.5px dashed var(--luna-brown-300);
   background: transparent;
   color: var(--luna-brown-900);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
+}
+.topping-reset.plain {
+  border-style: solid;
+  background: var(--surface-card);
+}
+.topping-reset.full-row {
+  grid-column: 1 / -1;
+}
+.saved-copy .topping-hint {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-muted);
 }
 .saved-copy .topping-note {
   color: var(--state-danger);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
 }
 .side {
@@ -514,6 +646,70 @@ legend > span {
 .plate-sides {
   margin: 0;
   font-size: 13px;
+  color: var(--text-muted);
+}
+.plate-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.plate-meta.multi {
+  justify-content: flex-start;
+}
+.plate-toppings-toggle {
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--luna-brown-300);
+  background: var(--surface-card);
+  color: var(--luna-brown-900);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition:
+    border-color 120ms ease-out,
+    background-color 120ms ease-out;
+}
+.plate-toppings-toggle.open {
+  border-color: var(--luna-brown-700);
+  background: color-mix(
+    in oklch,
+    var(--sol-yellow-100) 45%,
+    var(--surface-card)
+  );
+}
+.plate-toppings-toggle.changed {
+  border-color: color-mix(in oklch, var(--state-danger) 55%, transparent);
+  background: var(--state-danger-tint);
+  color: var(--state-danger);
+}
+.plate-toppings-toggle.changed.open {
+  border-color: var(--state-danger);
+}
+.plate-toppings {
+  border-color: var(--luna-brown-700);
+}
+.plate-toppings-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 2px 4px;
+}
+.plate-toppings-header strong {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-heading);
+}
+.plate-toppings-header span {
+  font-size: 12.5px;
   color: var(--text-muted);
 }
 .plate-empty {
@@ -649,6 +845,16 @@ legend > span {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.mode-banner {
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: var(--radius-input);
+  background: var(--surface-accent);
+  border: 1px solid var(--sol-yellow-300);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--luna-brown-900);
+}
 .notice {
   padding: 16px;
   border-radius: var(--radius-card);
@@ -661,6 +867,16 @@ legend > span {
 }
 .notice strong {
   color: var(--state-danger);
+}
+.notice.warning {
+  border: 1.5px solid var(--sol-yellow-500);
+  background: var(--surface-accent);
+}
+.notice.warning strong {
+  color: var(--state-warning);
+}
+.notice.warning p {
+  margin: 4px 0 0;
 }
 .output-check {
   min-height: 44px;
@@ -966,13 +1182,6 @@ form.auth-stack {
   background: var(--luna-brown-100);
   color: var(--luna-brown-900);
   font-size: 15px;
-}
-/* Interaction-only Turnstile is invisible unless Cloudflare needs a tap; keep room for
-   it so the button does not jump when it appears. */
-.turnstile-slot {
-  min-height: 65px;
-  display: flex;
-  justify-content: center;
 }
 /* Sign in: brown band on phones, split brand panel from 900 px. */
 .signin {

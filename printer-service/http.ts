@@ -14,7 +14,12 @@ import {
 import { createServer, type IncomingMessage } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
-import type { PdfOutput, PrintOutput } from './output';
+import {
+  probePrinterStatus,
+  type PdfOutput,
+  type PrinterProbeStatus,
+  type PrintOutput,
+} from './output';
 import { parseRequest, type Printing } from './printing';
 import { parseTicket } from '../src/lib/tickets/ticket';
 import { OrderNotFound, type Orders } from './orders';
@@ -76,18 +81,19 @@ export function createApp({
   cups,
   printing,
   orders,
-  trackingEnabled = true,
+  trackingEnabled = false,
   station,
   menu,
   auth,
   proxy = 'direct',
   now = () => new Date(),
   pdfOutput,
+  checkPrinter,
 }: {
   origin: URL;
   port: number;
   root: string;
-  cups: Pick<PrintOutput, 'check' | 'queue'>;
+  cups: Pick<PrintOutput, 'check' | 'queue' | 'mode' | 'resolve'>;
   printing: Pick<Printing, 'print'> & Partial<Pick<Printing, 'receipt'>>;
   orders: Pick<
     Orders,
@@ -103,11 +109,16 @@ export function createApp({
   menu: MenuSource;
   auth: Authentication;
   proxy?: 'direct' | 'cloudflare';
-  trackingEnabled?: boolean;
+  trackingEnabled?: boolean | (() => Promise<boolean> | boolean);
   pdfOutput?: Pick<PdfOutput, 'check' | 'read'>;
+  checkPrinter?: (fresh?: boolean) => Promise<PrinterProbeStatus>;
   /** The service clock; the tally day starts at 04:00 in its time zone. */
   now?: () => Date;
 }) {
+  const isTrackingEnabled = async () =>
+    typeof trackingEnabled === 'function'
+      ? await trackingEnabled()
+      : trackingEnabled;
   const streams = new Set<OrderStream>();
   const server = createServer(async (req, res) => {
     const nonce = randomBytes(18).toString('base64');
@@ -116,7 +127,7 @@ export function createApp({
     res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     res.setHeader(
       'Content-Security-Policy',
-      `default-src 'self'; script-src 'self' 'nonce-${nonce}' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
+      `default-src 'self'; script-src 'self' 'nonce-${nonce}'; frame-src 'none'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
     );
     const json = (status: number, body: unknown) => {
       res.writeHead(status, {
@@ -279,17 +290,21 @@ export function createApp({
         if (!existingBrowser) setCookie(browserCookie, browser!, 31536000);
       }
       if (req.method === 'GET' && path === '/api/database') {
-        // Builders poll this every few seconds; the revision tells them to refetch the menu.
+        // Builders poll this every few seconds; it reports menu changes and queue visibility.
         let menuRevision;
+        let tracking;
         try {
-          menuRevision = await menu.revision();
+          [menuRevision, tracking] = await Promise.all([
+            menu.revision(),
+            isTrackingEnabled(),
+          ]);
         } catch {
           json(503, {
             error: 'Database unavailable. Restore Postgres and reload.',
           });
           return;
         }
-        json(200, { ready: true, menuRevision });
+        json(200, { ready: true, menuRevision, trackingEnabled: tracking });
         return;
       }
       if (req.method === 'GET' && path === '/api/menu') {
@@ -350,7 +365,13 @@ export function createApp({
         return;
       }
       if (req.method === 'GET' && path === '/api/features') {
-        json(200, { trackingEnabled });
+        try {
+          json(200, { trackingEnabled: await isTrackingEnabled() });
+        } catch {
+          json(503, {
+            error: 'Database unavailable. Restore Postgres and reload.',
+          });
+        }
         return;
       }
       // The taco tally is not the queue, so order tracking does not hide it.
@@ -366,14 +387,24 @@ export function createApp({
       }
       if (
         req.method === 'GET' &&
-        !trackingEnabled &&
         (path === '/api/orders' || path.startsWith('/api/orders/'))
       ) {
-        json(404, {
-          error: 'Order tracking is disabled.',
-          code: trackingDisabledCode,
-        });
-        return;
+        let enabled;
+        try {
+          enabled = await isTrackingEnabled();
+        } catch {
+          json(503, {
+            error: 'Database unavailable. Restore Postgres and reload.',
+          });
+          return;
+        }
+        if (!enabled) {
+          json(404, {
+            error: 'Order tracking is disabled.',
+            code: trackingDisabledCode,
+          });
+          return;
+        }
       }
       if (req.method === 'GET' && path === '/api/orders/events') {
         if (
@@ -473,25 +504,13 @@ export function createApp({
         return;
       }
       if (req.method === 'GET' && path === '/api/printer') {
-        try {
-          if (pdfOutput) await pdfOutput.check();
-          else await cups.check();
-          json(200, {
-            ready: true,
-            mode: pdfOutput ? 'pdf' : 'cups',
-            queue: pdfOutput ? 'PDF files' : cups.queue,
-            message: pdfOutput
-              ? 'PDF development mode — no physical printing. Receipt PDFs are saved on this server.'
-              : `CUPS queue ${cups.queue} is configured for USB. Physical printer status is unverified.`,
-          });
-        } catch (error) {
-          json(200, {
-            ready: false,
-            mode: pdfOutput ? 'pdf' : 'cups',
-            queue: pdfOutput ? 'PDF files' : cups.queue,
-            message: `${(error as Error).message} ${pdfOutput ? 'Check the PDF directory and font.' : 'Check CUPS on Mint.'}`,
-          });
-        }
+        const fresh = req.headers['x-printer-refresh'] === '1';
+        json(
+          200,
+          checkPrinter
+            ? await checkPrinter(fresh)
+            : await probePrinterStatus(cups, pdfOutput),
+        );
         return;
       }
       if (req.method === 'GET' && receipt && pdfOutput) {

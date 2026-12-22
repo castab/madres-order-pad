@@ -18,8 +18,18 @@ import {
   type RevokeResult,
 } from './access-admin';
 import { BadRequest, readJson } from './http';
-import { adminDocument } from './admin-page';
+import { adminDocument, adminLoginPage } from './admin-page';
 import { menuPage } from './admin-menu-page';
+import { stationPage } from './admin-station-page';
+import { NumberingRefused } from './numbering';
+import { PrinterSettingsRefused, type StationAdmin } from './station-settings';
+import {
+  AdminAuthError,
+  adminSessionSeconds,
+  type AdminAuth,
+} from './admin-auth';
+import type { AdminConfig, PrintMode } from './config';
+import type { PrinterProbeStatus } from './output';
 import type { MenuStore } from './menu-database';
 import {
   MenuConflict,
@@ -31,6 +41,9 @@ import {
 
 export const adminAccessPath = '/api/admin/access';
 export const adminMenuPath = '/api/admin/menu';
+export const adminStationPath = '/api/admin/station';
+export const adminCookieName = (origin: URL) =>
+  origin.protocol === 'https:' ? '__Host-madres-admin' : 'madres-admin';
 // The page shares the app's self-hosted logo and font, read from the static build.
 const pageAssets: Record<string, string> = {
   '/logo-white.png': 'image/png',
@@ -41,23 +54,6 @@ const pageAssets: Record<string, string> = {
     ]),
   ),
 };
-
-/** Whether Serve's capability header grants `capability` to the requesting device. */
-export function hasCapability(value: unknown, capability: string): boolean {
-  if (typeof value !== 'string' || value.length > 16384) return false;
-  try {
-    const caps: unknown = JSON.parse(value);
-    return (
-      !!caps &&
-      typeof caps === 'object' &&
-      !Array.isArray(caps) &&
-      Object.hasOwn(caps, capability) &&
-      Array.isArray((caps as Record<string, unknown>)[capability])
-    );
-  } catch {
-    return false;
-  }
-}
 
 export interface AdminAccess {
   status(): Promise<AccessStatus>;
@@ -81,96 +77,109 @@ function describeChange(change: MenuChange) {
 }
 
 /**
- * Tailnet-only access-code and menu administration. Tailscale Serve forwards the
- * device's granted app capabilities and strips client copies; only devices the
- * tailnet policy grants `capability` on the exact admin origin get through, and
- * a change is never retried or run twice at once.
+ * Passkey-authenticated access-code and menu administration on its own origin.
+ * Devices enroll once using a short-lived station CLI setup code, sign in with
+ * WebAuthn passkeys, and every change runs at most once without retries.
  */
 export function createAdminApp({
   origin,
-  capability,
+  auth,
   access,
   menu,
+  station,
+  checkPrinter,
   slip,
   slipMode = 'cups',
   assets,
   log = console.log,
 }: {
   origin: URL;
-  capability: string;
+  auth: AdminAuth;
   assets?: string;
   access: AdminAccess;
   menu: AdminMenu;
+  station: StationAdmin;
+  checkPrinter?: () => Promise<PrinterProbeStatus>;
   slip: (code: string, redeemBy: Date) => Promise<string>;
-  slipMode?: 'cups' | 'pdf';
+  slipMode?: PrintMode;
   log?: (message: string) => void;
 }): Server {
   let changing = false;
   let changingMenu = false;
+  let changingStation = false;
   // Browsers can resend a POST whose connection closed before any reply bytes,
   // so each change carries an ID that is handled at most once.
   const handled = new Set<string>();
+  const cookieName = adminCookieName(origin);
   return createServer(async (req, res) => {
     const nonce = randomBytes(18).toString('base64');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (origin.protocol === 'https:')
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     res.setHeader(
       'Content-Security-Policy',
       `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     );
-    const json = (status: number, body: unknown) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' });
+    const json = (status: number, body: unknown, retryAfter?: number) => {
+      res.writeHead(status, {
+        'Content-Type': 'application/json',
+        ...(retryAfter ? { 'Retry-After': String(retryAfter) } : {}),
+      });
       res.end(JSON.stringify(body));
     };
+    const setSessionCookie = (value: string, maxAge: number) => {
+      const attrs = [
+        `${cookieName}=${value}`,
+        `Max-Age=${maxAge}`,
+        'Path=/',
+        'HttpOnly',
+        'SameSite=Strict',
+        ...(origin.protocol === 'https:' ? ['Secure'] : []),
+      ];
+      res.setHeader('Set-Cookie', attrs.join('; '));
+    };
+    const readCookie = (name: string) =>
+      req.headers.cookie
+        ?.split(';')
+        .map((v) => v.trim())
+        .find((v) => v.startsWith(name + '='))
+        ?.slice(name.length + 1);
     const sameOrigin = () => {
       if (
         req.headers.origin === origin.origin &&
         req.headers['content-type']?.split(';')[0] === 'application/json'
       )
         return true;
-      json(403, { error: 'Use the station’s tailnet admin page.' });
+      json(403, { error: 'Use the station’s admin page.' });
       return false;
     };
-    // Serve overwrites X-Forwarded-For with the device's tailnet address.
+    const remote = req.socket.remoteAddress?.replace(/^::ffff:/, '');
     const forwarded = req.headers['x-forwarded-for'];
-    const device =
-      typeof forwarded === 'string' && isIP(forwarded)
-        ? forwarded
-        : 'an unidentified device';
-    // Serve sends Host: localhost to socket backends and always overwrites
-    // X-Forwarded-Host with the host the browser used.
+    const firstForwarded =
+      typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '';
+    const clientAddress = isIP(firstForwarded)
+      ? firstForwarded
+      : remote && isIP(remote)
+        ? remote
+        : 'local';
+    // Accept exact host directly, or X-Forwarded-Host when behind a local reverse proxy.
+    const hostHeader = req.headers.host;
     const viewedHost =
-      req.headers.host === 'localhost'
+      (hostHeader === 'localhost' ||
+        hostHeader?.startsWith('127.0.0.1:') ||
+        hostHeader?.startsWith('localhost:')) &&
+      typeof req.headers['x-forwarded-host'] === 'string'
         ? req.headers['x-forwarded-host']
-        : req.headers.host;
+        : hostHeader;
     if (viewedHost !== origin.host) {
       json(403, { error: 'Unrecognized host.' });
       return;
     }
-    if (!hasCapability(req.headers['tailscale-app-capabilities'], capability)) {
-      json(403, { error: 'This device can’t manage the station.' });
-      return;
-    }
     try {
       const path = new URL(req.url ?? '/', origin).pathname;
-      if (
-        ['GET', 'HEAD'].includes(req.method ?? '') &&
-        (path === '/' || path === '/menu')
-      ) {
-        const page = Buffer.from(
-          path === '/'
-            ? adminPage(nonce, origin.host)
-            : menuPage(nonce, origin.host),
-        );
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Content-Length': page.length,
-        });
-        res.end(req.method === 'HEAD' ? undefined : page);
-        return;
-      }
       if (
         ['GET', 'HEAD'].includes(req.method ?? '') &&
         assets &&
@@ -190,6 +199,102 @@ export function createAdminApp({
         res.end(req.method === 'HEAD' ? undefined : file);
         return;
       }
+      const token = readCookie(cookieName);
+      if (req.method === 'POST' && path.startsWith('/api/admin/auth/')) {
+        if (!sameOrigin()) return;
+        const body = (await readJson(req, 16384)) as Record<
+          string,
+          unknown
+        > | null;
+        if (!body || typeof body !== 'object' || Array.isArray(body))
+          throw new BadRequest(400, 'Invalid JSON request.');
+        if (path === '/api/admin/auth/logout') {
+          if (token) await auth.logout(token);
+          setSessionCookie('', 0);
+          json(200, { ok: true });
+          return;
+        }
+        if (path === '/api/admin/auth/login/options') {
+          json(200, await auth.startLogin());
+          return;
+        }
+        if (path === '/api/admin/auth/login/verify') {
+          const result = await auth.finishLogin(
+            {
+              challengeId: body.challengeId,
+              credentialId: body.credentialId,
+              clientDataJSON: body.clientDataJSON,
+              authenticatorData: body.authenticatorData,
+              signature: body.signature,
+            },
+            req.headers['user-agent'],
+          );
+          setSessionCookie(result.token, adminSessionSeconds);
+          log(
+            `Admin signed in with passkey “${result.session.label}” from ${clientAddress}.`,
+          );
+          json(200, { ok: true, label: result.session.label });
+          return;
+        }
+        if (path === '/api/admin/auth/enroll/options') {
+          json(200, await auth.startEnrollment(body.code, clientAddress));
+          return;
+        }
+        if (path === '/api/admin/auth/enroll/verify') {
+          const result = await auth.finishEnrollment(
+            {
+              challengeId: body.challengeId,
+              id: body.id,
+              clientDataJSON: body.clientDataJSON,
+              attestationObject: body.attestationObject,
+              transports: body.transports,
+              label: body.label,
+            },
+            req.headers['user-agent'],
+          );
+          setSessionCookie(result.token, adminSessionSeconds);
+          log(
+            `Admin passkey “${result.passkey.label}” registered from ${clientAddress}.`,
+          );
+          json(200, { ok: true, label: result.passkey.label });
+          return;
+        }
+        json(404, { error: 'Not found.' });
+        return;
+      }
+      const adminSession = await auth.session(token);
+      if (
+        ['GET', 'HEAD'].includes(req.method ?? '') &&
+        (path === '/' || path === '/menu' || path === '/station')
+      ) {
+        let html: string;
+        if (adminSession) {
+          html =
+            path === '/'
+              ? adminPage(nonce, origin.host)
+              : path === '/menu'
+                ? menuPage(nonce, origin.host)
+                : stationPage(nonce, origin.host);
+        } else {
+          const hasPasskeys = await auth.hasPasskeys().catch(() => false);
+          html = adminLoginPage({ nonce, host: origin.host, hasPasskeys });
+        }
+        const page = Buffer.from(html);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': page.length,
+        });
+        res.end(req.method === 'HEAD' ? undefined : page);
+        return;
+      }
+      if (!adminSession) {
+        json(401, {
+          error: 'Sign in with your passkey to continue.',
+          code: 'authentication-required',
+        });
+        return;
+      }
+      const actor = `“${adminSession.label}” (${clientAddress})`;
       if (req.method === 'GET' && path === adminAccessPath) {
         let result;
         try {
@@ -294,9 +399,7 @@ export function createAdminApp({
                 target === 'all' ? 'all' : { id: target as string },
               );
             } catch {
-              log(
-                `Access ${action} from tailnet by ${device} was not confirmed.`,
-              );
+              log(`Access ${action} by ${actor} was not confirmed.`);
               json(503, {
                 error:
                   'The station couldn’t confirm the change. Check the lists before trying again. Nothing was retried.',
@@ -310,7 +413,7 @@ export function createAdminApp({
               });
               return;
             }
-            log(`Access ${action} from tailnet by ${device}.`);
+            log(`Access ${action} by ${actor}.`);
             json(200, result);
             return;
           }
@@ -322,16 +425,14 @@ export function createAdminApp({
               json(409, { error: error.message });
               return;
             }
-            log(
-              `Access ${action} from tailnet by ${device} was not confirmed.`,
-            );
+            log(`Access ${action} by ${actor} was not confirmed.`);
             json(503, {
               error:
                 'The station couldn’t confirm the change. Some codes may already be valid. Check the unused codes before trying again. Nothing was retried.',
             });
             return;
           }
-          log(`Access ${action} from tailnet by ${device}.`);
+          log(`Access ${action} by ${actor}.`);
           // The codes are already valid; a slip failure only means staff copy one by hand.
           const printed: { printed: boolean; job?: string; message: string }[] =
             [];
@@ -439,23 +540,243 @@ export function createAdminApp({
               json(409, { error: error.message });
               return;
             }
-            log(`Menu ${action} from tailnet by ${device} was not confirmed.`);
+            log(`Menu ${action} by ${actor} was not confirmed.`);
             json(503, {
               error:
                 'The station couldn’t confirm the change. Check the menu before trying again. Nothing was retried.',
             });
             return;
           }
-          log(`Menu ${action} from tailnet by ${device}.`);
+          log(`Menu ${action} by ${actor}.`);
           json(200, menuBody(result));
         } finally {
           changingMenu = false;
         }
         return;
       }
+      if (req.method === 'GET' && path === adminStationPath) {
+        let current;
+        try {
+          current = await station.status();
+        } catch {
+          json(503, {
+            error: 'Database unavailable. Check Postgres on the station.',
+          });
+          return;
+        }
+        const printerStatus = checkPrinter
+          ? await checkPrinter().catch((): PrinterProbeStatus => ({
+              ready: false,
+              mode: current.printer.mode,
+              queue:
+                current.printer.mode === 'escpos'
+                  ? current.printer.host
+                    ? `${current.printer.host}:${current.printer.port}`
+                    : 'Not configured'
+                  : current.printer.cupsQueue,
+              message: 'Could not check printer status.',
+            }))
+          : undefined;
+        json(200, {
+          ...current,
+          ...(printerStatus && { printerStatus }),
+        });
+        return;
+      }
+      if (req.method === 'POST' && path === adminStationPath) {
+        if (!sameOrigin()) return;
+        const body = (await readJson(req, 1024)) as {
+          command?: unknown;
+          enabled?: unknown;
+          mode?: unknown;
+          host?: unknown;
+          port?: unknown;
+          confirm?: unknown;
+          requestId?: unknown;
+        } | null;
+        const command = body?.command;
+        const requestId = body?.requestId;
+        if (
+          typeof requestId !== 'string' ||
+          !/^[A-Za-z0-9_-]{16,100}$/.test(requestId)
+        )
+          throw new BadRequest(
+            400,
+            'Use the station page’s buttons. Nothing changed.',
+          );
+        if (command === 'setTracking') {
+          if (typeof body?.enabled !== 'boolean')
+            throw new BadRequest(
+              400,
+              'Choose whether the queue should be on or off. Nothing changed.',
+            );
+        } else if (command === 'setPrinter') {
+          if (body?.mode !== 'cups' && body?.mode !== 'escpos')
+            throw new BadRequest(
+              400,
+              'Choose either Network (ESC/POS) or USB (CUPS) printing. Nothing changed.',
+            );
+          if (body.host !== undefined && typeof body.host !== 'string')
+            throw new BadRequest(
+              400,
+              'Enter a valid printer IP address or hostname. Nothing changed.',
+            );
+          if (
+            body.port !== undefined &&
+            typeof body.port !== 'number' &&
+            typeof body.port !== 'string'
+          )
+            throw new BadRequest(
+              400,
+              'Printer port must be a whole number from 1 to 65535. Nothing changed.',
+            );
+        } else if (
+          (command !== 'resetNumbers' && command !== 'resetTally') ||
+          body?.confirm !== true
+        ) {
+          throw new BadRequest(
+            400,
+            'Confirm the reset before continuing. Nothing changed.',
+          );
+        }
+        if (handled.has(requestId)) {
+          json(409, {
+            error:
+              'The station already received this request, so it wasn’t repeated. Check station status before trying again.',
+          });
+          return;
+        }
+        if (changingStation) {
+          json(409, {
+            error:
+              'Another station change is still running. Nothing new was sent; wait for its result.',
+          });
+          return;
+        }
+        changingStation = true;
+        handled.add(requestId);
+        if (handled.size > 200) handled.delete(handled.values().next().value!);
+        const action =
+          command === 'setTracking'
+            ? `queue ${body!.enabled ? 'enable' : 'disable'}`
+            : command === 'setPrinter'
+              ? `printer change to ${body!.mode}`
+              : command === 'resetNumbers'
+                ? 'order number reset'
+                : 'taco tally reset';
+        try {
+          if (command === 'setTracking') {
+            let next;
+            try {
+              next = await station.setTracking(body!.enabled as boolean);
+            } catch {
+              log(`Station ${action} by ${actor} was not confirmed.`);
+              json(503, {
+                error:
+                  'The station couldn’t confirm the change. Check station status before trying again. Nothing was retried.',
+              });
+              return;
+            }
+            log(`Station ${action} by ${actor}.`);
+            json(200, { kind: 'tracking', ...next });
+            return;
+          }
+          if (command === 'setPrinter') {
+            let next;
+            try {
+              const rawPort = body!.port;
+              const port =
+                rawPort === undefined || rawPort === ''
+                  ? undefined
+                  : typeof rawPort === 'number'
+                    ? rawPort
+                    : /^\d+$/.test((rawPort as string).trim())
+                      ? Number((rawPort as string).trim())
+                      : NaN;
+              next = await station.setPrinter({
+                mode: body!.mode as 'cups' | 'escpos',
+                ...(body!.host !== undefined && { host: body!.host as string }),
+                ...(port !== undefined && { port }),
+              });
+            } catch (error) {
+              if (error instanceof PrinterSettingsRefused) {
+                json(409, { error: error.message });
+                return;
+              }
+              log(`Station ${action} by ${actor} was not confirmed.`);
+              json(503, {
+                error:
+                  'The station couldn’t confirm the printer change. Check station status before trying again. Nothing was retried.',
+              });
+              return;
+            }
+            const printerStatus = checkPrinter
+              ? await checkPrinter().catch(() => undefined)
+              : undefined;
+            log(`Station ${action} by ${actor}.`);
+            json(200, {
+              kind: 'printer',
+              ...next,
+              ...(printerStatus && { printerStatus }),
+            });
+            return;
+          }
+          if (command === 'resetNumbers') {
+            let result;
+            try {
+              result = await station.resetNumbers();
+            } catch (error) {
+              if (error instanceof NumberingRefused) {
+                json(409, { error: error.message });
+                return;
+              }
+              log(`Station ${action} by ${actor} was not confirmed.`);
+              json(503, {
+                error:
+                  'The station couldn’t confirm the reset. Check station status before trying again. Nothing was retried.',
+              });
+              return;
+            }
+            log(`Station ${action} by ${actor}.`);
+            json(200, {
+              kind: 'resetNumbers',
+              ...result.status,
+              previousLastNumber: result.lastNumber,
+              completedOpen: result.completedOpen,
+            });
+            return;
+          }
+          let result;
+          try {
+            result = await station.resetTally();
+          } catch (error) {
+            if (error instanceof NumberingRefused) {
+              json(409, { error: error.message });
+              return;
+            }
+            log(`Station ${action} by ${actor} was not confirmed.`);
+            json(503, {
+              error:
+                'The station couldn’t confirm the reset. Check station status before trying again. Nothing was retried.',
+            });
+            return;
+          }
+          log(`Station ${action} by ${actor}.`);
+          json(200, {
+            kind: 'resetTally',
+            ...result.status,
+            previousTacos: result.previousTacos,
+          });
+        } finally {
+          changingStation = false;
+        }
+        return;
+      }
       json(404, { error: 'Not found.' });
     } catch (error) {
       if (res.headersSent) res.end();
+      else if (error instanceof AdminAuthError)
+        json(error.status, { error: error.message }, error.retryAfter);
       else if (error instanceof BadRequest)
         json(error.status, { error: error.message });
       else json(503, { error: 'Admin request failed. Check the station.' });
@@ -463,8 +784,23 @@ export function createAdminApp({
   });
 }
 
-/** Listens on a private socket; only the service user (and root's tailscaled) can connect. */
-export async function listenAdmin(server: Server, socket: string) {
+/** Listens on a loopback TCP port or a private Unix socket. */
+export async function listenAdmin(
+  server: Server,
+  target: Pick<AdminConfig, 'port' | 'socket'> | string,
+) {
+  const socket = typeof target === 'string' ? target : target.socket;
+  if (!socket) {
+    const port = typeof target === 'string' ? 4178 : target.port!;
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    return;
+  }
   const parent = await stat(dirname(socket));
   if (
     !parent.isDirectory() ||
@@ -550,7 +886,7 @@ function adminPage(nonce: string, host: string) {
 <p class="small" id="no-devices">No devices are signed in.</p>
 <button type="button" class="danger" id="everyone" hidden>Sign out everyone</button>
 </section>
-<p class="footnote"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>Only admin-tagged devices on the station’s tailnet can open this page. Each change runs once and is never retried. Voiding a code or signing a device out asks first.</p>
+<p class="footnote"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>Only devices signed in with a registered admin passkey can open this page. Each change runs once and is never retried. Voiding a code or signing a device out asks first.</p>
 </div>
 </main>
 <dialog id="confirm" aria-labelledby="confirm-title">

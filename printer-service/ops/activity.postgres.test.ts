@@ -35,9 +35,8 @@ it('changes with every draft edit, order, print outcome and sign-in, and only th
   await changed();
   const attempt = {
     id: 'attempt',
-    ticketId: ticket.id,
     startedAt: cutoff,
-    reprint: false,
+    reprint: false as const,
     mode: 'linux-cups' as const,
   };
   snapshot = await station.mutate({

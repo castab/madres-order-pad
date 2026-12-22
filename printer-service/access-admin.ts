@@ -8,7 +8,7 @@ import {
   parseMintCount,
 } from '../src/lib/auth/model';
 import { codeHash } from './auth';
-import type { PrintOutput } from './output';
+import { resolveOutput, type PrintOutput } from './output';
 import { accessCodePdf, accessSlipHeightMm } from './receipt';
 
 export interface MintedCode {
@@ -150,18 +150,31 @@ export async function revokeAccess(
 
 /** One submission of one code's slip; it never enters the order dispatch journal. */
 export async function printAccessSlip(
-  output: Pick<PrintOutput, 'check' | 'waitUntilIdle' | 'prepare' | 'submit'>,
+  output: Pick<
+    PrintOutput,
+    | 'resolve'
+    | 'check'
+    | 'waitUntilIdle'
+    | 'prepare'
+    | 'submit'
+    | 'renderAccessSlip'
+  >,
   code: string,
   redeemBy: Date,
   font: string,
 ): Promise<string> {
-  await output.check();
-  await output.waitUntilIdle();
+  const active = output.resolve
+    ? await resolveOutput(output as PrintOutput)
+    : output;
+  await active.check();
+  await active.waitUntilIdle();
   const { media, heightMm, jobOptions } =
-    await output.prepare(accessSlipHeightMm);
-  const pdf = await accessCodePdf(code, redeemBy, font, heightMm);
-  return output.submit(
-    pdf,
+    await active.prepare(accessSlipHeightMm);
+  const payload = active.renderAccessSlip
+    ? active.renderAccessSlip(code, redeemBy)
+    : await accessCodePdf(code, redeemBy, font, heightMm);
+  return active.submit(
+    payload,
     media,
     'access-' + randomBytes(8).toString('hex'),
     jobOptions,

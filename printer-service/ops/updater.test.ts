@@ -160,6 +160,16 @@ it('changes nothing while staff are working or a CUPS job is pending', async () 
   );
 });
 
+it('skips CUPS queue checks when ORDER_PAD_PRINT_MODE=escpos', async () => {
+  await writeFile(
+    paths.env,
+    'DATABASE_URL=postgresql://u:p@127.0.0.1:5432/order_pad\nORDER_PAD_PRINT_MODE=escpos\nORDER_PAD_PRINTER_HOST=192.168.1.50\n',
+  );
+  const { fake, calls } = host();
+  expect(await new Updater(fake, paths).apply('v0.3.0')).toBe('applied');
+  expect(ran(calls).some((c) => c.startsWith('lpstat'))).toBe(false);
+});
+
 it('waits outside the window and holds migrations that need a person', async () => {
   const late = host({ now: () => new Date('2026-10-20T04:45:00Z') });
   expect(await new Updater(late.fake, paths).apply('v0.3.0')).toBe(

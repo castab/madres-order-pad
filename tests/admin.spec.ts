@@ -1,14 +1,14 @@
 import { test as base, expect, type Page } from '@playwright/test';
-import { createAdminApp } from '../printer-service/admin-http';
+import { adminCookieName, createAdminApp } from '../printer-service/admin-http';
 import {
   AccessRefused,
   type AccessStatus,
   type MintedCode,
 } from '../printer-service/access-admin';
+import { MemoryAdminAuth } from './helpers/admin-auth';
 import { defaultChoices, MemoryMenu } from './helpers/menu';
+import { MemoryStationSettings } from './helpers/station-settings';
 
-const capability = 'madrestacoshop.com/cap/order-pad-admin';
-const granted = JSON.stringify({ [capability]: [{}] });
 const codes = [
   'K7QM4XTD9A',
   'B3NR8PWX2C',
@@ -19,6 +19,8 @@ const codes = [
 
 type Admin = {
   url: string;
+  cookie: { name: string; value: string };
+  auth: MemoryAdminAuth;
   mints: number[];
   revokes: unknown[];
   posts: () => number;
@@ -28,12 +30,15 @@ type Admin = {
   refuseMint: (message: string) => void;
   dropReplies: (count: number) => void;
   menu: MemoryMenu;
+  station: MemoryStationSettings;
 };
-// The production listener is a Unix socket behind Tailscale Serve; the browser
-// test serves the same app on loopback TCP and supplies Serve's capability header.
+// Serves the real passkey admin app on http://localhost:<port> (a Chromium
+// secure context so WebAuthn passkeys work end-to-end with a virtual authenticator).
 const test = base.extend<{ admin: Admin }>({
   admin: async ({}, use) => {
-    const origin = new URL('http://127.0.0.1');
+    const origin = new URL('http://localhost');
+    const auth = new MemoryAdminAuth(origin);
+    const { token } = auth.seedSession('Owner phone');
     const mints: number[] = [];
     const revokes: unknown[] = [];
     const slips: string[] = [];
@@ -53,11 +58,13 @@ const test = base.extend<{ admin: Admin }>({
     ];
     let next = 0;
     const menu = new MemoryMenu();
+    const station = new MemoryStationSettings();
     const server = createAdminApp({
       origin,
-      capability,
+      auth,
       assets: 'static',
       menu,
+      station,
       access: {
         status: async () => ({ unused: [...unused], devices: [...devices] }),
         mint: async (count) => {
@@ -112,11 +119,14 @@ const test = base.extend<{ admin: Admin }>({
     origin.port = String((server.address() as { port: number }).port);
     await use({
       url: origin.origin + '/',
+      cookie: { name: adminCookieName(origin), value: token },
+      auth,
       mints,
       revokes,
       slips,
       posts: () => posts,
       menu,
+      station,
       hold: () => {
         let release!: () => void;
         gate = new Promise((resolve) => (release = resolve));
@@ -132,8 +142,16 @@ const test = base.extend<{ admin: Admin }>({
     await new Promise((resolve) => server.close(resolve));
   },
 });
-test.beforeEach(async ({ page }) => {
-  await page.setExtraHTTPHeaders({ 'Tailscale-App-Capabilities': granted });
+test.beforeEach(async ({ context, admin }) => {
+  await context.addCookies([
+    {
+      name: admin.cookie.name,
+      value: admin.cookie.value,
+      url: admin.url,
+      httpOnly: true,
+      sameSite: 'Strict',
+    },
+  ]);
 });
 
 const count = (page: Page) =>
@@ -390,14 +408,49 @@ test('shows the station header and lays out at phone and laptop widths', async (
   }
 });
 
-test('refuses devices the tailnet policy has not granted', async ({
+test('enrolls a passkey with a one-time setup code, signs out, and signs back in with the passkey', async ({
+  context,
   page,
   admin,
 }) => {
-  await page.setExtraHTTPHeaders({});
-  const response = await page.goto(admin.url);
-  expect(response?.status()).toBe(403);
+  await context.clearCookies();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+
+  await page.goto(admin.url);
+  await expect(
+    page.getByRole('heading', { name: 'Sign in with passkey' }),
+  ).toBeVisible();
   await expect(page.getByText('How many access codes')).toHaveCount(0);
+
+  const enrollment = admin.auth.mintEnrollment('Owner iPhone');
+  await page.getByLabel('Setup code').fill(enrollment.code);
+  await page.getByLabel('Device name (optional)').fill('Brian’s iPhone');
+  await page.getByRole('button', { name: 'Register passkey' }).click();
+
+  await expect(
+    page.getByRole('heading', { name: 'Mint access codes' }),
+  ).toBeVisible();
+
+  // Sign out returns to the passkey sign-in page, and the same passkey signs back in.
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Sign in with passkey' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Sign in with passkey' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Mint access codes' }),
+  ).toBeVisible();
 });
 
 const addForm = (page: Page) =>
@@ -557,4 +610,106 @@ test('lays out the menu page at phone width with touch-sized controls', async ({
     page.getByRole('button', { name: 'Remove Asada' }),
   ])
     expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+});
+
+test('toggles the queue and resets taco tally and order numbers separately from the Station tab', async ({
+  page,
+  admin,
+}) => {
+  admin.station.setState({
+    trackingEnabled: false,
+    lastNumber: 7,
+    openOrders: 3,
+    tacosToday: 24,
+  });
+  await page.goto(admin.url);
+  await page.getByRole('link', { name: 'Station' }).click();
+  await expect(page.locator('#badge')).toHaveText('Ready');
+  await expect(page.locator('#queue-badge')).toHaveText('Off');
+  await expect(page.locator('#metric-next')).toHaveText('#0008');
+  await expect(page.locator('#metric-tacos')).toHaveText('24');
+  await expect(page.locator('#metric-open')).toHaveText('3');
+
+  // Turning the queue on blocks resetting order numbers while open orders exist,
+  // but resetting the taco tally stays available independently.
+  await page.getByRole('button', { name: 'Turn queue on' }).click();
+  await expect(page.getByText('On the Grill queue turned on.')).toBeVisible();
+  await expect(page.locator('#queue-badge')).toHaveText('On');
+  await expect(
+    page.getByRole('button', { name: 'Reset order numbers' }),
+  ).toBeDisabled();
+  await expect(page.locator('#reset-note')).toContainText(
+    '3 orders are still open on the grill',
+  );
+  await expect(
+    page.getByRole('button', { name: 'Reset taco tally' }),
+  ).toBeEnabled();
+
+  // Resetting today's taco tally leaves order numbers and open orders untouched.
+  await page.getByRole('button', { name: 'Reset taco tally' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Order numbers, printed tickets');
+  await dialog.getByRole('button', { name: 'Reset tally to 0' }).click();
+  await expect(
+    page.getByText('Today’s taco tally reset to 0 (it was 24 tacos).'),
+  ).toBeVisible();
+  await expect(page.locator('#metric-tacos')).toHaveText('0');
+  await expect(page.locator('#metric-next')).toHaveText('#0008');
+  await expect(page.locator('#metric-open')).toHaveText('3');
+  await expect(
+    page.getByRole('button', { name: 'Reset taco tally' }),
+  ).toBeDisabled();
+
+  // Turning the queue back off allows resetting order numbers with confirmation.
+  await page.getByRole('button', { name: 'Turn queue off' }).click();
+  await expect(page.getByText('On the Grill queue turned off.')).toBeVisible();
+  await expect(page.locator('#queue-badge')).toHaveText('Off');
+  await page.getByRole('button', { name: 'Reset order numbers' }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('3 uncompleted orders');
+  await dialog.getByRole('button', { name: 'Reset to #0001' }).click();
+  await expect(
+    page.getByText('Order numbers reset to #0001 (last was #0007).'),
+  ).toBeVisible();
+  await expect(page.locator('#metric-next')).toHaveText('#0001');
+  await expect(page.locator('#metric-open')).toHaveText('0');
+  await expect(
+    page.getByRole('button', { name: 'Reset order numbers' }),
+  ).toBeDisabled();
+});
+
+test('switches between Network (Epson ESC/POS) and USB (CUPS) printers on the Station tab', async ({
+  page,
+  admin,
+}) => {
+  await page.goto(admin.url + 'station');
+  await expect(page.locator('#badge')).toHaveText('Ready');
+  await expect(page.locator('#printer-badge')).toHaveText('USB (CUPS)');
+
+  await page.getByRole('button', { name: 'Network (Epson ESC/POS)' }).click();
+  await page.getByLabel('Printer IP address or hostname').fill('192.168.1.50');
+  await page.getByLabel('TCP port').fill('9100');
+  await page.getByRole('button', { name: 'Save printer settings' }).click();
+
+  await expect(
+    page.getByText(
+      'Switched receipt printer to Network (ESC/POS) at 192.168.1.50:9100.',
+    ),
+  ).toBeVisible();
+  await expect(page.locator('#printer-badge')).toHaveText('Network (ESC/POS)');
+  expect((await admin.station.printerSettings()).mode).toBe('escpos');
+  expect((await admin.station.printerSettings()).host).toBe('192.168.1.50');
+
+  // Switch back to USB (CUPS) and confirm the saved network IP is preserved.
+  await page.getByRole('button', { name: 'USB (CUPS)' }).click();
+  await page.getByRole('button', { name: 'Save printer settings' }).click();
+  await expect(
+    page.getByText('Switched receipt printer to USB (CUPS) queue “OrderPad”.'),
+  ).toBeVisible();
+  await expect(page.locator('#printer-badge')).toHaveText('USB (CUPS)');
+  await page.getByRole('button', { name: 'Network (Epson ESC/POS)' }).click();
+  await expect(page.getByLabel('Printer IP address or hostname')).toHaveValue(
+    '192.168.1.50',
+  );
 });

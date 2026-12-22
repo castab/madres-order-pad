@@ -17,6 +17,11 @@
     toppingNote,
     sortToppings,
     changeLineQuantity,
+    changeLineToppings,
+    splitLineToppings,
+    plateToppingState,
+    togglePlateTopping,
+    setPlateToppings,
     removeLine as removeDraftLine,
     commitLine,
     addPlate as addDraftPlate,
@@ -67,9 +72,18 @@
   let session: PrintSession;
   let sending = $state(false);
   let checkingPrinter = $state(false);
+  let printerProbeInflight = false;
   let printerStatus = $state<LinuxPrinterStatus>({
     ready: false,
-    message: 'Checking the server’s USB printer…',
+    message: 'Checking the server’s printer…',
+  });
+  const printerIssueTitle = $derived.by(() => {
+    const hw = printerStatus.hardware;
+    if (hw?.coverOpen) return 'Printer cover is open';
+    if (hw?.paperOut) return 'Printer is out of paper';
+    if (hw?.error) return 'Printer error';
+    if (hw && !hw.online) return 'Printer is offline';
+    return 'Printer unavailable';
   });
   let outputConfirmed = $state(false);
   /** Asked for at print time only; it clears after every accepted print. */
@@ -212,22 +226,135 @@
     return counts;
   });
   /**
-   * Toppings left off the next taco tapped in. Every taco gets all of them
-   * unless staff change this, and it returns to all toppings after each taco.
+   * The taco line or whole-plate toppings drawer currently expanded in This order.
+   * At most one drawer expands at a time; tapping a protein collapses it.
    */
-  let nextWithout = $state<readonly string[]>([]);
-  function toggleTopping(topping: string) {
-    nextWithout = sortToppings(
-      nextWithout.includes(topping)
-        ? nextWithout.filter((name) => name !== topping)
-        : [...nextWithout, topping],
+  let expandedTarget = $state<
+    | { kind: 'line'; plate: number; key: string }
+    | { kind: 'plate'; plate: number }
+  >();
+  /** When true and the expanded line has multiple tacos, the next topping edit splits 1 off. */
+  let splitOne = $state(false);
+  /** The active plate's standard (all-toppings) line that a protein tap adds to, if any. */
+  const tapTarget = (protein: string) =>
+    activePlate?.lines.find((line) => lineKey(line) === lineKey({ protein }));
+  const isLineExpanded = (plate: number, line: Plate['lines'][number]) =>
+    !!draft &&
+    !draft.submittedTicketId &&
+    expandedTarget?.kind === 'line' &&
+    expandedTarget.plate === plate &&
+    expandedTarget.key === lineKey(line);
+  const isPlateExpanded = (plate: number) =>
+    !!draft &&
+    !draft.submittedTicketId &&
+    expandedTarget?.kind === 'plate' &&
+    expandedTarget.plate === plate &&
+    (draft.plates[plate]?.lines.length ?? 0) > 0;
+  function plateSummary(plate: Plate) {
+    const anyWithout = plate.lines.some(
+      (line) => (line.without?.length ?? 0) > 0,
+    );
+    const allPlain =
+      plate.lines.length > 0 &&
+      plate.lines.every((line) =>
+        toppings.every((name) => line.without?.includes(name)),
+      );
+    if (!anyWithout) {
+      return {
+        anyWithout: false,
+        allPlain: false,
+        hasChanges: false,
+        label: 'Plate toppings',
+      };
+    }
+    const firstNote = toppingNote(plate.lines[0].without);
+    const uniform = plate.lines.every(
+      (line) => toppingNote(line.without) === firstNote,
+    );
+    return {
+      anyWithout: true,
+      allPlain,
+      hasChanges: true,
+      label: uniform ? `Plate: ${firstNote}` : 'Plate: Mixed',
+    };
+  }
+  function togglePlateEditor(plate: number) {
+    if (!draft || !editable || !draft.plates[plate]?.lines.length) return;
+    if (expandedTarget?.kind === 'plate' && expandedTarget.plate === plate) {
+      expandedTarget = undefined;
+    } else {
+      expandedTarget = { kind: 'plate', plate };
+    }
+    splitOne = false;
+  }
+  function applyPlateTopping(plate: number, topping: string) {
+    applyChange((d) => togglePlateTopping(d, plate, topping));
+  }
+  function applyAllPlateToppings(plate: number, without: readonly string[]) {
+    applyChange((d) => setPlateToppings(d, plate, without));
+  }
+  function toggleLineEditor(plate: number, line: number) {
+    if (!draft || !editable) return;
+    const target = draft.plates[plate]?.lines[line];
+    if (!target) return;
+    const key = lineKey(target);
+    if (
+      expandedTarget?.kind === 'line' &&
+      expandedTarget.plate === plate &&
+      expandedTarget.key === key
+    ) {
+      expandedTarget = undefined;
+    } else {
+      expandedTarget = { kind: 'line', plate, key };
+    }
+    splitOne = false;
+  }
+  function setLineToppings(
+    plate: number,
+    index: number,
+    line: Plate['lines'][number],
+    nextWithout: readonly string[],
+  ) {
+    const without = sortToppings(nextWithout);
+    const splitting = splitOne && line.quantity > 1;
+    const ok = applyChange((d) =>
+      splitting
+        ? splitLineToppings(d, plate, index, without)
+        : changeLineToppings(d, plate, index, without),
+    );
+    if (ok) {
+      expandedTarget = {
+        kind: 'line',
+        plate,
+        key: lineKey({ protein: line.protein, without }),
+      };
+      splitOne = false;
+    }
+  }
+  function toggleLineTopping(
+    plate: number,
+    index: number,
+    line: Plate['lines'][number],
+    topping: string,
+  ) {
+    const current = line.without ?? [];
+    setLineToppings(
+      plate,
+      index,
+      line,
+      current.includes(topping)
+        ? current.filter((name) => name !== topping)
+        : [...current, topping],
     );
   }
-  /** The active plate's line that a protein tap would add to, if any. */
-  const tapTarget = (protein: string) =>
-    activePlate?.lines.find(
-      (line) => lineKey(line) === lineKey({ protein, without: nextWithout }),
-    );
+  function stepLine(plate: number, line: number, amount: number) {
+    if (!draft) return;
+    const target = draft.plates[plate]?.lines[line];
+    if (!target) return;
+    if (applyChange((d) => changeLineQuantity(d, plate, line, amount))) {
+      if (target.quantity + amount <= 1) splitOne = false;
+    }
+  }
   const canAddPlate = $derived(
     editable &&
       plates.length < maxPlates &&
@@ -327,8 +454,10 @@
       if (viewState.phase !== 'ready' && !recovering) return;
       healthRunning = true;
       try {
-        const menuRevision = await store!.check();
-        if (!cancelled && (!menu || menuRevision !== menu.revision))
+        const health = await store!.check();
+        if (!cancelled && typeof health.trackingEnabled === 'boolean')
+          trackingEnabled = health.trackingEnabled;
+        if (!cancelled && (!menu || health.menuRevision !== menu.revision))
           await refreshMenu();
         if (recovering && !cancelled) {
           await session.recover();
@@ -355,6 +484,16 @@
     const tallyTimer = setInterval(() => {
       if (document.visibilityState !== 'hidden') void refreshTally();
     }, 10000);
+    // Network ESC/POS printers report live cover/paper sensors; poll gently without flickering Print.
+    const printerTimer = setInterval(() => {
+      if (
+        document.visibilityState !== 'hidden' &&
+        viewState.phase === 'ready' &&
+        !working &&
+        (printerStatus.mode === 'escpos' || !printerStatus.ready)
+      )
+        void checkPrinter({ silent: true, fresh: false });
+    }, 20000);
     // A failed first read is retried by the connection check, which blocks when it fails too.
     void refreshMenu().catch(() => void connectionCheck?.());
     const checkCache = async () => {
@@ -379,6 +518,7 @@
       clearTimeout(toastTimer);
       clearInterval(healthTimer);
       clearInterval(tallyTimer);
+      clearInterval(printerTimer);
       connectionCheck = undefined;
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('pageshow', onShow);
@@ -405,16 +545,29 @@
     return featuresCheck;
   }
 
-  async function checkPrinter() {
-    if (working || checkingPrinter) return;
-    checkingPrinter = true;
-    void configureTracking();
-    printerStatus = {
-      ...printerStatus,
-      message: 'Checking the server’s USB printer…',
-    };
-    printerStatus = await linuxPrinterStatus();
-    checkingPrinter = false;
+  async function checkPrinter(
+    options: { silent?: boolean; fresh?: boolean } = {},
+  ) {
+    if (working || printerProbeInflight) return;
+    const silent = options.silent === true;
+    printerProbeInflight = true;
+    if (!silent) {
+      checkingPrinter = true;
+      void configureTracking();
+      printerStatus = {
+        ...printerStatus,
+        message: 'Checking the server’s printer…',
+      };
+    }
+    try {
+      const next = await linuxPrinterStatus({
+        fresh: options.fresh ?? !silent,
+      });
+      if (mounted) printerStatus = next;
+    } finally {
+      printerProbeInflight = false;
+      if (!silent) checkingPrinter = false;
+    }
   }
 
   function dismissToast() {
@@ -495,10 +648,13 @@
     }
   }
 
-  /** Toppings left off apply to one tap; the next taco starts with all of them. */
+  /** Each protein tap adds a standard taco and closes any open inline toppings drawer. */
   function tapProtein(protein: string) {
-    const without = nextWithout;
-    if (applyChange((d) => addTaco(d, protein, without))) nextWithout = [];
+    if (!draft) return;
+    if (applyChange((d) => addTaco(d, protein))) {
+      expandedTarget = undefined;
+      splitOne = false;
+    }
   }
 
   let confirmingPlate = $state<number>();
@@ -509,7 +665,10 @@
       return;
     }
     confirmingPlate = undefined;
-    applyChange((d) => removeDraftPlate(d, index));
+    if (applyChange((d) => removeDraftPlate(d, index))) {
+      expandedTarget = undefined;
+      splitOne = false;
+    }
   }
 
   async function print(reprint: boolean) {
@@ -543,7 +702,8 @@
       ) {
         if (completed.result.status === 'accepted') {
           previewTimestamp = new Date().toISOString();
-          nextWithout = [];
+          expandedTarget = undefined;
+          splitOne = false;
           customerCopy = false;
           void refreshTally();
           if (completed.mode === 'linux-cups' && completed.result.simulated)
@@ -592,6 +752,8 @@
       showToast('Printing needs attention', formError, true);
     } finally {
       sending = false;
+      if (printerStatus.mode === 'escpos')
+        void checkPrinter({ silent: true, fresh: true });
     }
   }
 
@@ -614,6 +776,16 @@
     }
   }
 
+  function attemptChannelLabel(attempt: SessionState['attempts'][number]) {
+    if (attempt.mode !== 'linux-cups')
+      return `Previous ${attempt.mode} attempt`;
+    if (attempt.result?.simulated) return 'Server PDF';
+    const message = attempt.result?.message ?? '';
+    if (/\bnetwork printer\b/i.test(message)) return 'Server network';
+    if (/\bCUPS\b/.test(message)) return 'Server USB';
+    return printerStatus.mode === 'escpos' ? 'Server network' : 'Server USB';
+  }
+
   function resetScroll() {
     for (const panel of document.querySelectorAll(
       '.builder-content, .order-panel, .editor-pane',
@@ -629,7 +801,8 @@
     )
       return;
     await session.newOrder(outputConfirmed);
-    nextWithout = [];
+    expandedTarget = undefined;
+    splitOne = false;
     customerCopy = false;
     dismissToast();
     // Preserve acknowledgment while the latest saved result is still unknown.
@@ -803,6 +976,9 @@
           <span>{lineCount} of 30 lines</span>
         </div>
         {#each plates as plate, p (p)}
+          {@const plateExpanded = isPlateExpanded(p)}
+          {@const platePanelId = `plate-toppings-${p}`}
+          {@const summary = plateSummary(plate)}
           <div
             class="plate-group"
             class:active={multiPlate && p === current.activePlate}
@@ -835,8 +1011,99 @@
                   >
                 </div>
               {/if}
+              {#if plate.lines.length > 0}
+                <div class="plate-meta multi">
+                  <button
+                    class="plate-toppings-toggle"
+                    class:changed={summary.hasChanges}
+                    class:open={plateExpanded}
+                    aria-expanded={plateExpanded}
+                    aria-controls={platePanelId}
+                    aria-label={`Plate ${p + 1} toppings`}
+                    disabled={!editable}
+                    onclick={() => togglePlateEditor(p)}
+                    ><span>{summary.label}</span>
+                    <span aria-hidden="true">{plateExpanded ? '▴' : '▾'}</span
+                    ></button
+                  >
+                </div>
+              {/if}
             {:else}
-              <p class="plate-sides">Sides: {sidesText(plate)}</p>
+              <div class="plate-meta">
+                <p class="plate-sides">Sides: {sidesText(plate)}</p>
+                {#if plate.lines.length > 0}
+                  <button
+                    class="plate-toppings-toggle"
+                    class:changed={summary.hasChanges}
+                    class:open={plateExpanded}
+                    aria-expanded={plateExpanded}
+                    aria-controls={platePanelId}
+                    aria-label="Plate toppings"
+                    disabled={!editable}
+                    onclick={() => togglePlateEditor(p)}
+                    ><span>{summary.label}</span>
+                    <span aria-hidden="true">{plateExpanded ? '▴' : '▾'}</span
+                    ></button
+                  >
+                {/if}
+              </div>
+            {/if}
+            {#if plateExpanded}
+              <div
+                id={platePanelId}
+                class="inline-toppings plate-toppings"
+                class:changed={summary.hasChanges}
+                role="region"
+                aria-label={multiPlate
+                  ? `Edit toppings for plate ${p + 1}`
+                  : 'Edit toppings for entire plate'}
+              >
+                <div class="plate-toppings-header">
+                  <strong
+                    >{multiPlate
+                      ? `Whole plate ${p + 1}`
+                      : 'Whole plate'}</strong
+                  >
+                  <span
+                    >All {plural(totalTacos([plate]), 'taco')} on this plate</span
+                  >
+                </div>
+                <div class="topping-grid">
+                  {#each toppings as topping (topping)}{@const state =
+                      plateToppingState(plate, topping)}<button
+                      class="toggle topping"
+                      class:mixed={state === 'mixed'}
+                      aria-pressed={state === 'on'
+                        ? 'true'
+                        : state === 'off'
+                          ? 'false'
+                          : 'mixed'}
+                      disabled={!editable}
+                      onclick={() => applyPlateTopping(p, topping)}
+                      ><span aria-hidden="true"
+                        >{state === 'on'
+                          ? '✓'
+                          : state === 'off'
+                            ? '✕'
+                            : '−'}</span
+                      >{topping}{#if state === 'mixed'}<small
+                          class="mixed-tag"
+                          aria-hidden="true">mixed</small
+                        >{/if}</button
+                    >{/each}{#if !summary.allPlain}<button
+                      class="topping-reset plain"
+                      disabled={!editable}
+                      onclick={() => applyAllPlateToppings(p, toppings)}
+                      >Plain</button
+                    >{/if}{#if summary.anyWithout}<button
+                      class="topping-reset"
+                      class:full-row={!summary.allPlain}
+                      disabled={!editable}
+                      onclick={() => applyAllPlateToppings(p, [])}
+                      >All toppings</button
+                    >{/if}
+                </div>
+              </div>
             {/if}
             <ol
               class="saved-lines"
@@ -846,42 +1113,124 @@
                 {@const where = multiPlate ? ` on plate ${p + 1}` : ''}
                 {@const name = lineName(line)}
                 {@const note = toppingNote(line.without)}
-                <li>
-                  <div class="saved-line">
-                    <span class="saved-copy"
-                      ><strong>{line.protein}</strong>{#if note}<span
-                          class="topping-note">{note}</span
-                        >{/if}</span
-                    >
-                    <div
-                      class="line-stepper"
-                      role="group"
-                      aria-label={`${name}${where} quantity`}
-                    >
+                {@const without = line.without ?? []}
+                {@const expanded = isLineExpanded(p, line)}
+                {@const panelId = `line-toppings-${p}-${l}`}
+                <li class="saved-item">
+                  <div class="saved-row">
+                    <div class="saved-line" class:selected={expanded}>
                       <button
-                        class="step-button minus"
-                        aria-label={`One fewer ${name}${where}`}
-                        disabled={!editable || line.quantity <= 1}
-                        onclick={() =>
-                          applyChange((d) => changeLineQuantity(d, p, l, -1))}
-                        >−</button
-                      ><span class="line-count">{line.quantity}</span><button
-                        class="step-button plus"
-                        aria-label={`One more ${name}${where}`}
-                        disabled={!editable || line.quantity >= maxQuantity}
-                        onclick={() =>
-                          applyChange((d) => changeLineQuantity(d, p, l, 1))}
-                        >+</button
+                        class="saved-select"
+                        aria-expanded={expanded}
+                        aria-controls={panelId}
+                        aria-label={`Toppings for ${name}${where}`}
+                        disabled={!editable}
+                        onclick={() => toggleLineEditor(p, l)}
                       >
+                        <span class="saved-copy"
+                          ><strong>{line.protein}</strong>{#if note}<span
+                              class="topping-note"
+                              >{note}
+                              <span aria-hidden="true"
+                                >{expanded ? '▴' : '▾'}</span
+                              ></span
+                            >{:else}<span class="topping-hint"
+                              >Toppings
+                              <span aria-hidden="true"
+                                >{expanded ? '▴' : '▾'}</span
+                              ></span
+                            >{/if}</span
+                        >
+                      </button>
+                      <div
+                        class="line-stepper"
+                        role="group"
+                        aria-label={`${name}${where} quantity`}
+                      >
+                        <button
+                          class="step-button minus"
+                          aria-label={`One fewer ${name}${where}`}
+                          disabled={!editable || line.quantity <= 1}
+                          onclick={() => stepLine(p, l, -1)}>−</button
+                        ><span class="line-count">{line.quantity}</span><button
+                          class="step-button plus"
+                          aria-label={`One more ${name}${where}`}
+                          disabled={!editable || line.quantity >= maxQuantity}
+                          onclick={() => stepLine(p, l, 1)}>+</button
+                        >
+                      </div>
                     </div>
+                    <button
+                      class="remove-line"
+                      aria-label={`Remove ${name}${where}`}
+                      disabled={!editable}
+                      onclick={() => {
+                        const wasLast = plate.lines.length <= 1;
+                        if (applyChange((d) => removeDraftLine(d, p, l))) {
+                          if (wasLast && expandedTarget?.plate === p) {
+                            expandedTarget = undefined;
+                            splitOne = false;
+                          }
+                        }
+                      }}>{@render icon('trash')}</button
+                    >
                   </div>
-                  <button
-                    class="remove-line"
-                    aria-label={`Remove ${name}${where}`}
-                    disabled={!editable}
-                    onclick={() => applyChange((d) => removeDraftLine(d, p, l))}
-                    >{@render icon('trash')}</button
-                  >
+                  {#if expanded}
+                    <div
+                      id={panelId}
+                      class="inline-toppings"
+                      class:changed={without.length > 0}
+                      role="region"
+                      aria-label={`Edit toppings for ${name}${where}`}
+                    >
+                      {#if line.quantity > 1}
+                        <div
+                          class="topping-scope"
+                          role="group"
+                          aria-label={`Apply topping changes to ${line.protein}`}
+                        >
+                          <span>Apply to</span>
+                          <div class="scope-buttons">
+                            <button
+                              class="scope-pill"
+                              aria-pressed={!splitOne}
+                              disabled={!editable}
+                              onclick={() => (splitOne = false)}
+                              >All {line.quantity}</button
+                            ><button
+                              class="scope-pill"
+                              aria-pressed={splitOne}
+                              disabled={!editable}
+                              onclick={() => (splitOne = true)}>Just 1</button
+                            >
+                          </div>
+                        </div>
+                      {/if}
+                      <div class="topping-grid">
+                        {#each toppings as topping (topping)}{@const on =
+                            !without.includes(topping)}<button
+                            class="toggle topping"
+                            aria-pressed={on}
+                            disabled={!editable}
+                            onclick={() =>
+                              toggleLineTopping(p, l, line, topping)}
+                            ><span aria-hidden="true">{on ? '✓' : '✕'}</span
+                            >{topping}</button
+                          >{/each}{#if without.length > 0}<button
+                            class="topping-reset"
+                            disabled={!editable}
+                            onclick={() => setLineToppings(p, l, line, [])}
+                            >All toppings</button
+                          >{:else}<button
+                            class="topping-reset plain"
+                            disabled={!editable}
+                            onclick={() =>
+                              setLineToppings(p, l, line, toppings)}
+                            >Plain</button
+                          >{/if}
+                      </div>
+                    </div>
+                  {/if}
                 </li>
               {:else}
                 <li class="plate-empty">No tacos on this plate yet</li>
@@ -919,15 +1268,24 @@
   <main class="builder-content">
     <div class="order-panel">
       {#if printerStatus.mode === 'pdf'}
-        <p role="status">PDF development mode — no physical printing</p>
+        <p class="mode-banner" role="status">
+          PDF development mode — no physical printing
+        </p>
       {/if}
       {#if !checkingPrinter && !printerStatus.ready}
         <section class="notice error" role="alert">
-          <strong>Printer unavailable</strong>
+          <strong>{printerIssueTitle}</strong>
           <p>{printerStatus.message}</p>
-          <button class="secondary" onclick={checkPrinter} disabled={working}
-            >Check printer</button
+          <button
+            class="secondary"
+            onclick={() => void checkPrinter()}
+            disabled={working}>Check printer</button
           >
+        </section>
+      {:else if printerStatus.ready && printerStatus.hardware?.paperLow}
+        <section class="notice warning" role="status">
+          <strong>Receipt paper is low</strong>
+          <p>Load a fresh roll soon — printing still works.</p>
         </section>
       {/if}
       {#if recoveryNeeded}
@@ -971,7 +1329,9 @@
               <p>
                 {printerStatus.mode === 'pdf'
                   ? 'A receipt PDF may have been saved. Check the saved PDFs. Nothing will be resent automatically.'
-                  : 'The ticket may have printed or be queued. Check the output and pending CUPS jobs. Nothing will be resent automatically.'}
+                  : printerStatus.mode === 'escpos'
+                    ? 'The ticket may have printed. Check the network printer output before continuing. Nothing will be resent automatically.'
+                    : 'The ticket may have printed or be queued. Check the output and pending CUPS jobs. Nothing will be resent automatically.'}
               </p>
               <label class="output-check"
                 ><input
@@ -1017,7 +1377,6 @@
             Tap a protein to add a taco. Each tap adds one more.
           </p>
         {/if}
-        {#if !narrow}{@render nameField(draft)}{/if}
       {/if}
     </div>
     <div class="editor-pane">
@@ -1034,8 +1393,10 @@
                       class="plate-tab"
                       aria-pressed={p === draft.activePlate}
                       disabled={!editable}
-                      onclick={() => applyChange((d) => selectDraftPlate(d, p))}
-                      >Plate {p + 1} · {totalTacos([plate])}</button
+                      onclick={() => {
+                        splitOne = false;
+                        applyChange((d) => selectDraftPlate(d, p));
+                      }}>Plate {p + 1} · {totalTacos([plate])}</button
                     >{/each}
                 </div>{/if}
               <div class="taco-heading">
@@ -1045,33 +1406,6 @@
                     : 'Add tacos'}
                 </h1>
               </div>
-              <fieldset
-                class="toppings"
-                class:changed={nextWithout.length > 0}
-                disabled={!editable}
-              >
-                <legend
-                  >Toppings <span
-                    >{nextWithout.length
-                      ? `Next taco: ${toppingNote(nextWithout).toLowerCase()}`
-                      : 'Every taco gets all three'}</span
-                  ></legend
-                >
-                <div class="topping-grid">
-                  {#each toppings as topping (topping)}{@const on =
-                      !nextWithout.includes(topping)}<button
-                      class="toggle topping"
-                      aria-pressed={on}
-                      onclick={() => toggleTopping(topping)}
-                      ><span aria-hidden="true">{on ? '✓' : '✕'}</span
-                      >{topping}</button
-                    >{/each}<button
-                    class="topping-reset"
-                    disabled={!nextWithout.length}
-                    onclick={() => (nextWithout = [])}>All toppings</button
-                  >
-                </div>
-              </fieldset>
               <fieldset disabled={!editable}>
                 <legend>Protein <span>Each tap adds one taco</span></legend>
                 <div class="protein-grid">
@@ -1175,43 +1509,96 @@
               <h2 id="usb-title">Printer settings</h2>
               <p>
                 {checkingPrinter
-                  ? 'Checking USB printer…'
+                  ? 'Checking printer…'
                   : printerStatus.ready
                     ? printerStatus.mode === 'pdf'
                       ? 'PDF saving ready'
-                      : 'USB printing ready'
+                      : printerStatus.mode === 'escpos'
+                        ? 'Network printing ready'
+                        : 'USB printing ready'
                     : 'Printer needs attention'}
               </p>
               <p>
                 {printerStatus.mode === 'pdf'
                   ? 'Orders are saved as receipt PDFs on this server.'
-                  : 'Orders print to the USB printer attached to this server.'}
+                  : printerStatus.mode === 'escpos'
+                    ? 'Orders print directly to the network receipt printer over the local network.'
+                    : 'Orders print to the USB printer attached to this server.'}
               </p>
               <dl>
                 <dt>Printer</dt>
                 <dd>
                   {printerStatus.mode === 'pdf'
                     ? 'PDF files'
-                    : 'Star TSP143IIIU'}
+                    : printerStatus.mode === 'escpos'
+                      ? 'Epson TM-T88V (ESC/POS)'
+                      : 'Star TSP143IIIU'}
                 </dd>
                 <dt>
-                  {printerStatus.mode === 'pdf' ? 'Output' : 'CUPS queue'}
+                  {printerStatus.mode === 'pdf'
+                    ? 'Output'
+                    : printerStatus.mode === 'escpos'
+                      ? 'Address'
+                      : 'CUPS queue'}
                 </dt>
                 <dd>
                   {printerStatus.queue ??
                     'Unavailable until the service responds'}
                 </dd>
+                {#if printerStatus.hardware}
+                  <dt>Status</dt>
+                  <dd>
+                    {printerStatus.hardware.online ? 'Online' : 'Offline'}
+                  </dd>
+                  <dt>Cover</dt>
+                  <dd>
+                    {printerStatus.hardware.coverOpen ? 'Open' : 'Closed'}
+                  </dd>
+                  <dt>Paper</dt>
+                  <dd>
+                    {printerStatus.hardware.paperOut
+                      ? 'Out of paper'
+                      : printerStatus.hardware.paperLow
+                        ? 'Low'
+                        : 'OK'}
+                  </dd>
+                  {#if printerStatus.hardware.error}
+                    <dt>Hardware</dt>
+                    <dd>Error reported</dd>
+                  {/if}
+                {/if}
               </dl>
               <p>{printerStatus.message}</p>
               <button
                 class="secondary"
-                onclick={checkPrinter}
+                onclick={() => void checkPrinter()}
                 disabled={working || checkingPrinter}
                 >{checkingPrinter
                   ? 'Checking printer…'
                   : 'Check printer'}</button
               >
-              {#if printerStatus.mode !== 'pdf'}<details>
+              {#if printerStatus.mode === 'escpos'}<details>
+                  <summary>Network printer setup</summary>
+                  <ol>
+                    <li>
+                      Connect the Epson TM-T88V Ethernet interface to the local
+                      network and assign it a static IP (DHCP reservation).
+                    </li>
+                    <li>
+                      Select Network (Epson ESC/POS) and enter the printer’s IP
+                      address in the Admin Station tab, or set
+                      <code>ORDER_PAD_PRINT_MODE=escpos</code> and
+                      <code>ORDER_PAD_PRINTER_HOST</code>.
+                    </li>
+                    <li>
+                      Use Check printer to verify the printer is online, its
+                      cover is closed, and paper is loaded.
+                    </li>
+                  </ol>
+                  <p>
+                    Always check physical output before deliberately reprinting.
+                  </p>
+                </details>{:else if printerStatus.mode !== 'pdf'}<details>
                   <summary>Server setup</summary>
                   <ol>
                     <li>
@@ -1285,12 +1672,9 @@
                     {#each [...viewState.attempts].reverse() as attempt (attempt.id)}<li
                       >
                         <strong
-                          >{attempt.reprint ? 'REPRINT' : 'ORDER'} · {attempt.mode ===
-                          'linux-cups'
-                            ? attempt.result?.simulated
-                              ? 'Server PDF'
-                              : 'Server USB'
-                            : `Previous ${attempt.mode} attempt`}{attempt.customerCopy
+                          >{attempt.reprint ? 'REPRINT' : 'ORDER'} · {attemptChannelLabel(
+                            attempt,
+                          )}{attempt.customerCopy
                             ? ' · Customer copy'
                             : ''}</strong
                         >
@@ -1325,6 +1709,7 @@
   </main>
 
   <footer class="builder-actions">
+    {#if draft && !narrow}{@render nameField(draft)}{/if}
     {#if working}<p class="problem" role="status">
         {viewState.phase === 'saving' ? 'Saving order…' : 'Submitting order…'}
       </p>{:else if problem}<p class="problem" role="status" id="print-help">
@@ -1508,14 +1893,20 @@
   }
   @media (min-width: 760px) {
     .builder-app {
-      grid-template-areas: 'header header' 'tally tally' 'editor order' 'editor actions';
+      grid-template-areas: 'header header' 'tally order' 'editor order' 'editor actions';
       grid-template-columns: minmax(0, 1fr) clamp(340px, 32vw, 400px);
       grid-template-rows: 60px auto minmax(0, 1fr) auto;
     }
     .tally-bar {
       position: static;
-      grid-template-columns: repeat(2, minmax(0, 220px));
-      padding: 10px 28px;
+      width: 100%;
+      max-width: 936px;
+      justify-self: center;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      padding: 14px 28px 6px;
+      background: transparent;
+      border-bottom: 0;
     }
     .builder-content {
       display: contents;
@@ -1523,21 +1914,43 @@
     .editor-pane {
       overflow-y: auto;
       min-height: 0;
-      padding: 24px 28px 32px;
-      scroll-padding-top: 24px;
+      padding: 10px 28px 28px;
+      scroll-padding-top: 16px;
     }
     .order-panel {
       min-height: 0;
       overflow-y: auto;
-      padding: 20px 20px 16px;
+      padding: 18px 20px 16px;
+      gap: 16px;
       border-left: 1px solid var(--border-soft);
       background: var(--surface-sunken);
-      scroll-padding-top: 20px;
+      scroll-padding-top: 18px;
     }
     .builder-actions {
       position: static;
+      padding: 12px 20px 16px;
+      gap: 10px;
       border-left: 1px solid var(--border-soft);
-      box-shadow: none;
+      box-shadow: 0 -4px 16px
+        color-mix(in oklch, var(--ink-900) 5%, transparent);
+    }
+    .builder-actions :global(.name-field) {
+      gap: 4px;
+    }
+    .builder-actions :global(.name-field label) {
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .builder-actions :global(.name-field input) {
+      min-height: 46px;
+      padding: 8px 12px;
+    }
+    .builder-actions :global(.name-field p) {
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    .builder-actions :global(.print-button) {
+      min-height: 54px;
     }
     .wide-only {
       display: block;
@@ -1550,14 +1963,48 @@
       right: 16px;
       width: 380px;
     }
+    .taco-card {
+      padding: 20px 22px;
+      gap: 18px;
+    }
+    .protein {
+      min-height: 92px;
+      font-size: 19px;
+    }
+  }
+  @media (min-width: 960px) {
+    .tally-total {
+      flex-direction: row;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 52px;
+      padding: 10px 18px;
+    }
+    .tally-number {
+      font-size: 26px;
+    }
   }
   @media (min-width: 1100px) {
-    .editor-pane {
-      padding: 28px 40px 40px;
+    .tally-bar {
+      max-width: 960px;
+      padding: 16px 40px 6px;
+      gap: 12px;
     }
-    .protein-grid,
-    :global(.topping-grid) {
+    .editor-pane {
+      padding: 12px 40px 32px;
+    }
+    .taco-card {
+      padding: 24px 28px;
+      gap: 22px;
+    }
+    .protein-grid {
       grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .protein {
+      min-height: 124px;
+      font-size: 21px;
     }
   }
 </style>

@@ -3,6 +3,8 @@ import {
   assertPrintPlatform,
   parseDatabaseUrl,
   parseFont,
+  parseOptionalPrinterHost,
+  parseOptionalPrinterPort,
   parsePrintMode,
 } from './config';
 import {
@@ -11,8 +13,14 @@ import {
   printAccessSlip,
   revokeAccess,
 } from './access-admin';
-import { Cups } from './cups';
-import { resetOrderNumbers } from './numbering';
+import {
+  adminAuthStatus,
+  createAdminEnrollment,
+  revokeAdminAuth,
+} from './admin-auth';
+import { outputForSettings } from './station-settings';
+import { resetOrderNumbers, resetTacoTally } from './numbering';
+import { tallyDayStart } from '../src/lib/orders/tally';
 import { PdfOutput } from './output';
 import { accessExpiry } from './receipt';
 import { formatAccessCode, MINT_LIMIT } from '../src/lib/auth/model';
@@ -23,18 +31,81 @@ try {
   const args = process.argv.slice(2);
   const noPrint = args.includes('--no-print');
   const [command, ...extra] = args.filter((arg) => arg !== '--no-print');
+  const usage = `Usage: npm run access -- <mint [1-${MINT_LIMIT}] [--no-print]|status|revoke|reset-numbers|reset-tally|admin-enroll [label]|admin-status|admin-revoke <id|all>>`;
   if (
-    !['mint', 'status', 'revoke', 'reset-numbers'].includes(command) ||
+    ![
+      'mint',
+      'status',
+      'revoke',
+      'reset-numbers',
+      'reset-tally',
+      'admin-enroll',
+      'admin-status',
+      'admin-revoke',
+    ].includes(command) ||
     (command === 'mint'
       ? extra.length > 1 || (extra.length === 1 && !/^\d+$/.test(extra[0]))
-      : extra.length || noPrint)
+      : command === 'admin-enroll'
+        ? noPrint
+        : command === 'admin-revoke'
+          ? extra.length !== 1 || noPrint
+          : extra.length || noPrint)
   )
-    throw new Error(
-      `Usage: npm run access -- <mint [1-${MINT_LIMIT}] [--no-print]|status|revoke|reset-numbers>`,
-    );
+    throw new Error(usage);
   const printMode = parsePrintMode(process.env.ORDER_PAD_PRINT_MODE);
   database = createOrderDatabase(parseDatabaseUrl(process.env.DATABASE_URL));
-  if (command === 'mint') {
+  if (command === 'admin-enroll') {
+    const label = extra.join(' ').trim() || 'Admin device';
+    const created = await createAdminEnrollment(database, label);
+    console.log(
+      `Admin passkey setup code for “${created.label}”, valid once until ${accessExpiry(created.expiresAt)} (${created.expiresAt.toISOString()}):\n` +
+        `  ${formatAccessCode(created.code)}\n` +
+        `Open your admin page, choose “Register this device”, enter the code and confirm with Face ID, Touch ID or your device passkey.`,
+    );
+  } else if (command === 'admin-status') {
+    const { passkeys, sessions, pendingEnrollments } =
+      await adminAuthStatus(database);
+    console.log(
+      [
+        passkeys.length
+          ? `${plural(passkeys.length, 'admin passkey')}:\n` +
+            passkeys
+              .map(
+                (p) =>
+                  `  ${p.id}  ${p.label} (added ${accessExpiry(p.createdAt)}${p.lastUsedAt ? `, last used ${accessExpiry(p.lastUsedAt)}` : ''})`,
+              )
+              .join('\n')
+          : 'No admin passkeys registered. Run `npm run access -- admin-enroll "My Phone"`.',
+        sessions.length
+          ? `${plural(sessions.length, 'active admin session')}:\n` +
+            sessions
+              .map(
+                (s) =>
+                  `  ${s.label} (${s.device}), until ${accessExpiry(s.expiresAt)}`,
+              )
+              .join('\n')
+          : 'No active admin sessions.',
+        ...(pendingEnrollments.length
+          ? [
+              `${plural(pendingEnrollments.length, 'pending setup code')}:\n` +
+                pendingEnrollments
+                  .map(
+                    (e) => `  ${e.label}, use by ${accessExpiry(e.expiresAt)}`,
+                  )
+                  .join('\n'),
+            ]
+          : []),
+      ].join('\n'),
+    );
+  } else if (command === 'admin-revoke') {
+    const target = extra[0] === 'all' ? 'all' : { id: extra[0] };
+    const result = await revokeAdminAuth(database, target);
+    console.log(
+      result.passkeys || result.sessions || result.enrollments
+        ? `Revoked ${plural(result.passkeys, 'passkey')}, ${plural(result.sessions, 'admin session')} and ${plural(result.enrollments, 'pending setup code')}.`
+        : 'No matching admin passkeys, sessions or setup codes were found.',
+    );
+  } else if (command === 'mint') {
     const codes = await mintCodes(database, Number(extra[0] ?? 1));
     console.log(
       `${plural(codes.length, 'access code')}, each for one device, to use by ${accessExpiry(codes[0].redeemBy)} (${codes[0].redeemBy.toISOString()}):\n` +
@@ -45,15 +116,37 @@ try {
       let output;
       let font = '';
       try {
-        assertPrintPlatform(printMode);
-        font = parseFont(process.env.ORDER_PAD_FONT, printMode);
+        let activeMode = printMode;
+        let activeHost = parseOptionalPrinterHost(
+          process.env.ORDER_PAD_PRINTER_HOST,
+        );
+        let activePort = parseOptionalPrinterPort(
+          process.env.ORDER_PAD_PRINTER_PORT,
+        );
+        if (printMode !== 'pdf') {
+          const row = await database.station.findUnique({
+            where: { id: 1 },
+            select: { printerMode: true, printerHost: true, printerPort: true },
+          });
+          if (row?.printerMode === 'cups' || row?.printerMode === 'escpos')
+            activeMode = row.printerMode;
+          if (row?.printerHost) activeHost = row.printerHost;
+          if (row?.printerPort) activePort = row.printerPort;
+        }
+        assertPrintPlatform(activeMode);
+        font = parseFont(process.env.ORDER_PAD_FONT, activeMode);
         output =
           printMode === 'pdf'
             ? new PdfOutput(
                 process.env.ORDER_PAD_PDF_DIR ?? '.receipt-pdfs',
                 font,
               )
-            : new Cups(process.env.ORDER_PAD_QUEUE ?? 'OrderPad');
+            : outputForSettings({
+                mode: activeMode,
+                host: activeHost ?? '',
+                port: activePort,
+                cupsQueue: process.env.ORDER_PAD_QUEUE ?? 'OrderPad',
+              });
       } catch (error) {
         console.error(
           `No slips printed: ${(error as Error).message} The codes above still work, so write them down for staff.`,
@@ -77,9 +170,20 @@ try {
       }
     }
   } else if (command === 'reset-numbers') {
-    const { last } = await resetOrderNumbers(database);
+    const { last, completedOpen } = await resetOrderNumbers(database);
+    const closedNote = completedOpen
+      ? ` Closed ${plural(completedOpen, 'uncompleted order')} recorded while the queue was off.`
+      : '';
     console.log(
-      `Order numbers and today’s taco tally start over: the next order is #0001 (the last was #${String(last).padStart(4, '0')}). Printed tickets, reprints and the queue are unchanged.`,
+      `Order numbers start over: the next order is #0001 (the last was #${String(last).padStart(4, '0')}).${closedNote} Today’s taco tally, printed tickets and order history are unchanged.`,
+    );
+  } else if (command === 'reset-tally') {
+    const { previousTacos } = await resetTacoTally(
+      database,
+      tallyDayStart(new Date()).toISOString(),
+    );
+    console.log(
+      `Today’s taco tally starts over at 0 (it was ${plural(previousTacos, 'taco')}). Order numbers, printed tickets and order history are unchanged.`,
     );
   } else if (command === 'revoke') {
     const result = await revokeAccess(database, 'all');

@@ -485,40 +485,56 @@ test('line steppers and removals update the order, the tally and the protein bad
   await expect(printButton(page)).toBeDisabled();
 });
 
-test('toppings left off apply to the next tap only, split lines, print as exceptions and reset for the next order', async ({
+test('inline toppings expand on any order line, split off single tacos, support 1-tap Plain and close on protein tap', async ({
   page,
 }) => {
   const { submitted } = await mockUsb(page);
   await page.goto('/');
   const onion = button(page, 'Onion');
-  const allOn = async () => {
-    await expect(onion).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByText('Every taco gets all three')).toBeVisible();
-    await expect(button(page, 'All toppings')).toBeDisabled();
-  };
-  await allOn();
-  await addTacos(page, 'Asada', 2);
+  await expect(onion).toHaveCount(0);
+  await addTacos(page, 'Asada', 3);
+  await expect(onion).toHaveCount(0);
+  const asadaToppings = button(page, 'Toppings for Asada');
+  await expect(asadaToppings).toHaveAttribute('aria-expanded', 'false');
+  await asadaToppings.click();
+  await expect(asadaToppings).toHaveAttribute('aria-expanded', 'true');
+  await expect(onion).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'All 3')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'Just 1')).toHaveAttribute('aria-pressed', 'false');
+  // Split 1 taco off a multi-taco line with an exception; the drawer follows the split taco.
+  await button(page, 'Just 1').click();
   await onion.click();
-  await expect(onion).toHaveAttribute('aria-pressed', 'false');
-  await expect(page.getByText('Next taco: no onion')).toBeVisible();
-  // All toppings undoes a selection before it is used.
-  await button(page, 'All toppings').click();
-  await allOn();
-  await onion.click();
-  await addTacos(page, 'Asada');
   await expect(lineCount(page, 'Asada')).toHaveText('2');
   await expect(lineCount(page, 'Asada, no onion')).toHaveText('1');
-  // The exception was for that one taco: the next starts with everything.
-  await allOn();
+  await expect(button(page, 'Toppings for Asada, no onion')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  await expect(onion).toHaveAttribute('aria-pressed', 'false');
   // The badge counts every Asada on the plate, whatever its toppings.
   await expect(button(page, 'Asada').locator('.protein-count')).toHaveText('3');
-  await button(page, 'Cilantro').click();
-  await button(page, 'Cabbage').click();
-  await onion.click();
-  await expect(page.getByText('Next taco: plain')).toBeVisible();
+  // Tapping another protein closes the open drawer and adds a standard taco.
   await addTacos(page, 'Chicken');
+  await expect(onion).toHaveCount(0);
+  await button(page, 'Toppings for Chicken').click();
+  // One-tap Plain strips all three toppings and flips the shortcut to All toppings.
+  await button(page, 'Plain').click();
   await expect(lineCount(page, 'Chicken, plain')).toHaveText('1');
-  await allOn();
+  await expect(button(page, 'All toppings')).toBeEnabled();
+  await button(page, 'All toppings').click();
+  await expect(lineCount(page, 'Chicken')).toHaveText('1');
+  await button(page, 'Plain').click();
+  await expect(lineCount(page, 'Chicken, plain')).toHaveText('1');
+  // Opening an earlier line switches the drawer to it; tapping again collapses it.
+  await asadaToppings.click();
+  await expect(asadaToppings).toHaveAttribute('aria-expanded', 'true');
+  await expect(button(page, 'All 2')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'Toppings for Chicken, plain')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  await asadaToppings.click();
+  await expect(onion).toHaveCount(0);
   await addTacos(page, 'Asada');
   await expect(lineCount(page, 'Asada')).toHaveText('3');
   // More of the same exception come from its line’s stepper.
@@ -530,7 +546,6 @@ test('toppings left off apply to the next tap only, split lines, print as except
   await expect(preview).toContainText('3 x Asada');
   await expect(preview).toContainText('2 x Asada - NO ONION');
   await expect(preview).toContainText('1 x Chicken - PLAIN');
-  await onion.click();
   await printButton(page).click();
   await expect(page.getByLabel('Print notification')).toContainText(
     'Order #0001 sent',
@@ -549,9 +564,86 @@ test('toppings left off apply to the next tap only, split lines, print as except
       sides: [],
     },
   ]);
-  // A new order starts over with every topping.
-  await expect(onion).toHaveAttribute('aria-pressed', 'true');
-  await expect(button(page, 'All toppings')).toBeDisabled();
+  await expect(onion).toHaveCount(0);
+});
+
+test('whole-plate toppings update every line on one plate while preserving other per-line exceptions', async ({
+  page,
+}) => {
+  const { submitted } = await mockUsb(page);
+  await page.goto('/');
+  await addTacos(page, 'Asada', 2);
+  await addTacos(page, 'Chicken', 1);
+  await addTacos(page, 'Chorizo', 1);
+  // Customize one line first (Chicken: no cilantro).
+  await button(page, 'Toppings for Chicken').click();
+  await button(page, 'Cilantro').click();
+  const plateToppings = button(page, 'Plate toppings');
+  await expect(plateToppings).toContainText('Plate: Mixed');
+  await plateToppings.click();
+  await expect(plateToppings).toHaveAttribute('aria-expanded', 'true');
+  const region = page.getByRole('region', {
+    name: 'Edit toppings for entire plate',
+  });
+  await expect(
+    region.getByRole('button', { name: 'Cilantro' }),
+  ).toHaveAttribute('aria-pressed', 'mixed');
+  await expect(region.getByRole('button', { name: 'Onion' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  // Apply "no onion" to the whole plate; Chicken keeps "no cilantro".
+  await region.getByRole('button', { name: 'Onion' }).click();
+  await expect(region.getByRole('button', { name: 'Onion' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+  await expect(button(page, 'Toppings for Asada, no onion')).toBeVisible();
+  await expect(
+    button(page, 'Toppings for Chicken, no cilantro, no onion'),
+  ).toBeVisible();
+  await expect(button(page, 'Toppings for Chorizo, no onion')).toBeVisible();
+  // Tapping a mixed topping applies it off to every line on the plate.
+  await region.getByRole('button', { name: 'Cilantro' }).click();
+  await expect(plateToppings).toContainText('Plate: No cilantro, no onion');
+  // 1-tap Plain and All toppings apply to the whole plate.
+  await region.getByRole('button', { name: 'Plain' }).click();
+  await expect(plateToppings).toContainText('Plate: Plain');
+  await region.getByRole('button', { name: 'All toppings' }).click();
+  await expect(plateToppings).toContainText('Plate toppings');
+  // Apply "no onion" across the whole plate, then add a second plate to verify isolation.
+  await region.getByRole('button', { name: 'Onion' }).click();
+  await expect(plateToppings).toContainText('Plate: No onion');
+  await button(page, '+ New plate').click();
+  await addTacos(page, 'Adobada', 1);
+  // New protein tap closed the drawer; Plate 2 has its own independent toggle.
+  await expect(page.getByRole('region', { name: /Edit toppings/ })).toHaveCount(
+    0,
+  );
+  await expect(button(page, 'Plate 1 toppings')).toContainText(
+    'Plate: No onion',
+  );
+  await expect(button(page, 'Plate 2 toppings')).toContainText(
+    'Plate toppings',
+  );
+  await printButton(page).click();
+  await expect(page.getByLabel('Print notification')).toContainText(
+    'Order #0001 sent',
+  );
+  expect(submitted[0].ticket.plates).toEqual([
+    {
+      lines: [
+        { protein: 'Asada', quantity: 2, without: ['Onion'] },
+        { protein: 'Chicken', quantity: 1, without: ['Onion'] },
+        { protein: 'Chorizo', quantity: 1, without: ['Onion'] },
+      ],
+      sides: [],
+    },
+    {
+      lines: [{ protein: 'Adobada', quantity: 1 }],
+      sides: [],
+    },
+  ]);
 });
 
 test('a customer copy prints only when checked at print time, then clears', async ({
@@ -594,6 +686,118 @@ test('a customer copy prints only when checked at print time, then clears', asyn
   await expect(
     page.getByText('REPRINT · Server USB · Customer copy', { exact: true }),
   ).toBeVisible();
+});
+
+test('print attempts label network ESC/POS jobs as Server network', async ({
+  page,
+}) => {
+  await mockUsb(page);
+  await page.route('**/api/printer', (route) =>
+    route.fulfill({
+      json: {
+        ready: true,
+        queue: '192.168.10.114:9100',
+        mode: 'escpos',
+        message: 'Network printer 192.168.10.114:9100 is online and ready.',
+      },
+    }),
+  );
+  await page.route('**/api/print', async (route) => {
+    const body = route.request().postDataJSON() as PrintRequest;
+    await route.fulfill({
+      json: {
+        attemptId: body.attemptId,
+        result: {
+          status: 'accepted',
+          simulated: false,
+          message:
+            'Sent to network printer (192.168.10.114:9100). Check the physical ticket and cut.',
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await addTacos(page, 'Asada', 1);
+  await page.getByRole('checkbox', { name: /^Customer copy/ }).check();
+  await printButton(page).click();
+  await expect(page.getByLabel('Print notification')).toContainText(
+    'Order #0001 sent',
+  );
+  await openTools(page);
+  await page.getByText('Print attempts (1)', { exact: true }).click();
+  await expect(
+    page.getByText('ORDER · Server network · Customer copy', { exact: true }),
+  ).toBeVisible();
+});
+
+test('ESC/POS hardware status warns on low paper without blocking printing and updates after a print', async ({
+  page,
+}) => {
+  await mockUsb(page);
+  let coverOpen = false;
+  await page.route('**/api/printer', (route) =>
+    route.fulfill({
+      json: coverOpen
+        ? {
+            ready: false,
+            queue: '192.168.10.114:9100',
+            mode: 'escpos',
+            message:
+              'Network printer at 192.168.10.114:9100 has its cover open. Close the printer cover.',
+            hardware: {
+              online: false,
+              coverOpen: true,
+              paperLow: false,
+              paperOut: false,
+              error: false,
+            },
+          }
+        : {
+            ready: true,
+            queue: '192.168.10.114:9100',
+            mode: 'escpos',
+            message:
+              'Network printer at 192.168.10.114:9100 is online and ready (paper low).',
+            hardware: {
+              online: true,
+              coverOpen: false,
+              paperLow: true,
+              paperOut: false,
+              error: false,
+            },
+          },
+    }),
+  );
+  await page.route('**/api/print', async (route) => {
+    const body = route.request().postDataJSON() as PrintRequest;
+    coverOpen = true;
+    await route.fulfill({
+      json: {
+        attemptId: body.attemptId,
+        result: {
+          status: 'accepted',
+          simulated: false,
+          message:
+            'Sent to network printer (192.168.10.114:9100). Check the physical ticket and cut.',
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await expect(page.getByText('Receipt paper is low')).toBeVisible();
+  await addTacos(page, 'Asada', 1);
+  await expect(printButton(page)).toBeEnabled();
+  await openTools(page);
+  const settings = page.getByRole('region', { name: 'Printer settings' });
+  await expect(settings).toContainText('Online');
+  await expect(settings).toContainText('Closed');
+  await expect(settings).toContainText('Low');
+  await printButton(page).click();
+  // Post-print check catches the open cover automatically.
+  await expect(page.getByText('Printer cover is open')).toBeVisible();
+  await expect(settings).toContainText('Open');
+  await addTacos(page, 'Chicken', 1);
+  await expect(printButton(page)).toBeDisabled();
 });
 
 test('a line left in the editor by an older draft is kept when the next protein is tapped', async ({
@@ -1180,8 +1384,10 @@ for (const viewport of [
     expect(layout.tally.top).toBeCloseTo(60, 0);
     if (viewport.width >= 760) {
       expect(layout.areas).toBe(
-        '"header header" "tally tally" "editor order" "editor actions"',
+        '"header header" "tally order" "editor order" "editor actions"',
       );
+      expect(layout.tally.right).toBeLessThanOrEqual(layout.order.left);
+      expect(layout.order.top).toBeCloseTo(60, 0);
       expect(layout.editor.right).toBeLessThanOrEqual(layout.order.left);
       expect(layout.order.width).toBeGreaterThanOrEqual(340);
       expect(layout.order.width).toBeLessThanOrEqual(400);
@@ -1216,10 +1422,12 @@ for (const viewport of [
         below: true,
       });
     await expect(page.locator('.saved-section')).toHaveCount(1);
-    // The customer name comes last in the form, after the order list.
+    // The customer name comes last in the form, after the order list; on wide layouts it stays pinned in the footer.
     const name = await page.evaluate(() => {
       const field = document.querySelector('.name-field')!;
       const saved = document.querySelector('.saved-section')!;
+      const order = document.querySelector('.order-panel')!;
+      const actions = document.querySelector('.builder-actions')!;
       return {
         afterList: !!(
           saved.compareDocumentPosition(field) &
@@ -1227,11 +1435,22 @@ for (const viewport of [
         ),
         below:
           field.getBoundingClientRect().top >=
-          saved.getBoundingClientRect().bottom,
+          (field.closest('.builder-actions')
+            ? order.getBoundingClientRect().bottom
+            : saved.getBoundingClientRect().bottom),
+        inActions: field.parentElement === actions,
         besideList: field.parentElement === saved.parentElement,
       };
     });
-    expect(name).toEqual({ afterList: true, below: true, besideList: true });
+    expect(name).toEqual(
+      viewport.width >= 760
+        ? { afterList: true, below: true, inActions: true, besideList: false }
+        : { afterList: true, below: true, inActions: false, besideList: true },
+    );
+    if (viewport.width >= 760)
+      await expect(
+        page.getByLabel('Customer name (optional)'),
+      ).toBeInViewport();
     await expect(page.getByLabel('Tacos in this order')).toHaveText(
       '5 tacos · 2 plates',
     );
@@ -1359,6 +1578,7 @@ test('30 taco lines print, additions stop at the cap and editing remains availab
     expect(scrolling.editorBefore).toBe(0);
     expect(scrolling.editorAfter).toBeGreaterThan(0);
     expect(scrolling.orderAfter).toBe(scrolling.orderTop);
+    await expect(page.getByLabel('Customer name (optional)')).toBeInViewport();
     await expect(printButton(page)).toBeInViewport();
     await button(page, 'Order tools').click();
   }

@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { PdfOutput } from './output';
+import { PdfOutput, createPrinterProbe, probePrinterStatus } from './output';
+import { EscPosStatusError } from './escpos';
 import { Printing } from './printing';
 import { receiptLayout } from './receipt';
 import { sampleTicket } from '../src/lib/tickets/ticket';
@@ -127,4 +128,95 @@ it('keeps a saved PDF when outcome persistence fails and requires recovery witho
     (await new Printing(output, journal, font).print(request)).status,
   ).toBe('outcome-unknown');
   expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it('emits structured ESC/POS hardware flags and coalesces probes without colliding with prints', async () => {
+  const escpos = {
+    mode: 'escpos' as const,
+    queue: '192.168.10.114:9100',
+    check: vi.fn(async () => ({
+      online: true,
+      coverOpen: false,
+      paperOut: false,
+      paperNearEnd: true,
+      error: false,
+    })),
+  };
+  const low = await probePrinterStatus(escpos);
+  expect(low).toEqual({
+    ready: true,
+    mode: 'escpos',
+    queue: '192.168.10.114:9100',
+    message:
+      'Network printer at 192.168.10.114:9100 is online and ready (paper low).',
+    hardware: {
+      online: true,
+      coverOpen: false,
+      paperLow: true,
+      paperOut: false,
+      error: false,
+    },
+  });
+
+  escpos.check.mockRejectedValueOnce(
+    new EscPosStatusError(
+      'Network printer at 192.168.10.114:9100 has its cover open.',
+      {
+        online: false,
+        coverOpen: true,
+        paperOut: false,
+        paperNearEnd: false,
+        error: false,
+      },
+    ),
+  );
+  const open = await probePrinterStatus(escpos);
+  expect(open).toEqual({
+    ready: false,
+    mode: 'escpos',
+    queue: '192.168.10.114:9100',
+    message:
+      'Network printer at 192.168.10.114:9100 has its cover open. Close the printer cover.',
+    hardware: {
+      online: false,
+      coverOpen: true,
+      paperLow: false,
+      paperOut: false,
+      error: false,
+    },
+  });
+
+  // Unreachable network error omits hardware flags.
+  escpos.check.mockRejectedValueOnce(
+    new Error('Cannot reach network printer at 192.168.10.114:9100.'),
+  );
+  const offline = await probePrinterStatus(escpos);
+  expect(offline.ready).toBe(false);
+  expect(offline.hardware).toBeUndefined();
+
+  // Coalescing, caching, fresh bypass, and busy skip.
+  let now = 1000;
+  let busy = false;
+  escpos.check.mockClear();
+  const probe = createPrinterProbe({
+    output: escpos,
+    isBusy: () => busy,
+    cacheMs: 4000,
+    now: () => now,
+  });
+  const [a, b] = await Promise.all([probe(), probe()]);
+  expect(a).toEqual(b);
+  expect(escpos.check).toHaveBeenCalledTimes(1);
+  // Cached within cacheMs.
+  now += 2000;
+  await probe();
+  expect(escpos.check).toHaveBeenCalledTimes(1);
+  // Fresh bypasses cache when idle.
+  await probe(true);
+  expect(escpos.check).toHaveBeenCalledTimes(2);
+  // Skips probing while a print job is actively running.
+  busy = true;
+  now += 10000;
+  await probe(true);
+  expect(escpos.check).toHaveBeenCalledTimes(2);
 });

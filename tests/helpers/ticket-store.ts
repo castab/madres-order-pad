@@ -11,7 +11,31 @@ import {
   parseDraft,
   type OrderDraft,
 } from '../../src/lib/tickets/order';
-import { parseAttempt, type PrintAttempt } from '../../src/lib/printing/port';
+import {
+  parseAttempt,
+  parseStartOrderAttempt,
+  type PrintAttempt,
+  type StartOrderAttempt,
+} from '../../src/lib/printing/port';
+
+/** Generates an RFC 9562 time-ordered UUIDv7 for in-memory test doubles. */
+function uuidv7(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const ms = BigInt(Date.now());
+  bytes[0] = Number((ms >> 40n) & 0xffn);
+  bytes[1] = Number((ms >> 32n) & 0xffn);
+  bytes[2] = Number((ms >> 24n) & 0xffn);
+  bytes[3] = Number((ms >> 16n) & 0xffn);
+  bytes[4] = Number((ms >> 8n) & 0xffn);
+  bytes[5] = Number(ms & 0xffn);
+  bytes[6] = (bytes[6] & 0x0f) | 0x70;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(
+    '',
+  );
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 /** Test double; real transaction and durability guarantees are covered with Postgres. */
 export class MemoryTicketStore implements TicketStore {
@@ -58,25 +82,28 @@ export class MemoryTicketStore implements TicketStore {
       throw new Error('Invalid pending attempt.');
     this.attempts.set(attempt.id, attempt);
   }
-  async startOrder(attempt: PrintAttempt): Promise<StationSnapshot> {
-    parseAttempt(attempt);
+  async startOrder(value: StartOrderAttempt): Promise<StationSnapshot> {
+    const attempt = parseStartOrderAttempt(value);
     const current = this.draft ?? newDraft();
+    const ticketId = uuidv7();
     if (
       current.submittedTicketId ||
-      this.tickets.has(attempt.ticketId) ||
-      this.attempts.has(attempt.id) ||
-      attempt.reprint ||
-      attempt.result
+      this.tickets.has(ticketId) ||
+      this.attempts.has(attempt.id)
     )
       throw new Error('Invalid first intent.');
     const reference = this.allocate?.() ?? String(this.high + 1);
     const prepared = prepareDraftForPrint(current);
     const ticket = draftTicket(
       prepared,
-      attempt.ticketId,
+      ticketId,
       attempt.startedAt,
       reference,
     );
+    const committedAttempt = parseAttempt({
+      ...attempt,
+      ticketId: ticket.id,
+    });
     const draft = parseDraft({
       ...prepared,
       reference: ticket.reference,
@@ -84,7 +111,7 @@ export class MemoryTicketStore implements TicketStore {
     });
     await this.saveTicket(ticket);
     await this.saveDraft(draft);
-    await this.startAttempt(attempt);
+    await this.startAttempt(committedAttempt);
     return { revision: 0, draft, saved: (await this.load())! };
   }
   async finishAttempt(value: PrintAttempt, next?: OrderDraft) {

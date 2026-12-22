@@ -2,32 +2,52 @@ import { describe, expect, it } from 'vitest';
 import {
   parseTrackingEnabled,
   parsePrintMode,
+  parseOptionalPrinterHost,
+  parseOptionalPrinterPort,
   parseServiceOrigin,
   assertPrintPlatform,
+  parseFont,
   parseAdminConfig,
 } from './config';
 
-it('requires an explicit PDF mode and keeps CUPS Linux-only', () => {
+it('supports cups, escpos, and pdf modes and keeps CUPS Linux-only', () => {
   expect(parsePrintMode(undefined)).toBe('cups');
   expect(parsePrintMode('cups')).toBe('cups');
+  expect(parsePrintMode('escpos')).toBe('escpos');
   expect(parsePrintMode('pdf')).toBe('pdf');
-  for (const value of ['', 'PDF', 'false', ' pdf '])
+  for (const value of ['', 'PDF', 'ESCPOS', 'false', ' pdf '])
     expect(() => parsePrintMode(value)).toThrow();
   for (const platform of ['win32', 'darwin', 'linux'] as const) {
     expect(() => assertPrintPlatform('pdf', platform)).not.toThrow();
+    expect(() => assertPrintPlatform('escpos', platform)).not.toThrow();
     if (platform !== 'linux')
       expect(() => assertPrintPlatform('cups', platform)).toThrow();
   }
+  expect(parseOptionalPrinterHost(undefined)).toBeUndefined();
+  expect(parseOptionalPrinterHost('')).toBeUndefined();
+  expect(parseOptionalPrinterHost('192.168.1.50')).toBe('192.168.1.50');
+  expect(() => parseOptionalPrinterHost('http://192.168.1.50')).toThrow();
+  expect(parseOptionalPrinterPort(undefined)).toBe(9100);
+  expect(parseOptionalPrinterPort('9101')).toBe(9101);
+  expect(() => parseOptionalPrinterPort('70000')).toThrow();
+  expect(parseFont(undefined, 'escpos', 'win32')).toBe('');
+  expect(parseFont(undefined, 'escpos', 'linux')).toContain('DejaVuSansMono');
 });
 
-it('allows only loopback HTTP origins in PDF mode', () => {
+it('allows loopback HTTP origins only in PDF and ESC/POS modes', () => {
   for (const host of ['localhost', '127.0.0.1', '[::1]']) {
     expect(parseServiceOrigin(`http://${host}:4174`, 'pdf').protocol).toBe(
+      'http:',
+    );
+    expect(parseServiceOrigin(`http://${host}:4174`, 'escpos').protocol).toBe(
       'http:',
     );
     expect(() => parseServiceOrigin(`http://${host}:4174`, 'cups')).toThrow();
   }
   expect(parseServiceOrigin('https://mint.test', 'cups').origin).toBe(
+    'https://mint.test',
+  );
+  expect(parseServiceOrigin('https://mint.test', 'escpos').origin).toBe(
     'https://mint.test',
   );
   for (const origin of [
@@ -37,12 +57,14 @@ it('allows only loopback HTTP origins in PDF mode', () => {
     'https://mint.test/path',
     'https://user@mint.test',
     'https://mint.test/?q=1',
-  ])
+  ]) {
     expect(() => parseServiceOrigin(origin, 'pdf')).toThrow();
+    expect(() => parseServiceOrigin(origin, 'escpos')).toThrow();
+  }
 });
 
 it.each([
-  [undefined, true],
+  [undefined, false],
   ['true', true],
   ['false', false],
 ] as const)('reads the tracking setting %s as %s', (value, enabled) => {
@@ -89,61 +111,87 @@ it('requires a stable canonical capture cutoff', async () => {
     expect(() => parseCaptureFrom(date)).toThrow('ORDER_PAD_CAPTURE_FROM');
 });
 
-describe('tailnet admin configuration', () => {
-  const publicOrigin = new URL('https://orders.example.com');
+describe('passkey admin configuration', () => {
+  const publicOrigin = new URL('https://orders.madrestacoshop.com');
   const valid = {
-    ORDER_PAD_ADMIN_ORIGIN: 'https://station.example.ts.net:8443',
-    ORDER_PAD_ADMIN_SOCKET: '/run/order-pad/admin.sock',
-    ORDER_PAD_ADMIN_CAPABILITY: 'madrestacoshop.com/cap/order-pad-admin',
+    ORDER_PAD_ADMIN_ORIGIN: 'https://orders-admin.madrestacoshop.com',
   };
 
-  it('stays disabled when unset and reads a complete setup', () => {
+  it('stays disabled when unset and defaults to loopback port 4178', () => {
     expect(parseAdminConfig({}, publicOrigin)).toBeUndefined();
     const config = parseAdminConfig(valid, publicOrigin)!;
-    expect(config.origin.host).toBe('station.example.ts.net:8443');
-    expect(config.socket).toBe('/run/order-pad/admin.sock');
-    expect(config.capability).toBe('madrestacoshop.com/cap/order-pad-admin');
+    expect(config.origin.host).toBe('orders-admin.madrestacoshop.com');
+    expect(config.port).toBe(4178);
     expect(Object.isFrozen(config)).toBe(true);
-    const defaultPort = parseAdminConfig(
-      {
-        ...valid,
-        ORDER_PAD_ADMIN_ORIGIN: 'https://station.example.ts.net',
-      },
+    const customPort = parseAdminConfig(
+      { ...valid, ORDER_PAD_ADMIN_PORT: '4180' },
       publicOrigin,
     )!;
-    expect(defaultPort.origin.host).toBe('station.example.ts.net');
+    expect(customPort.port).toBe(4180);
+    const withSocket = parseAdminConfig(
+      { ...valid, ORDER_PAD_ADMIN_SOCKET: '/run/madres-order-pad/admin.sock' },
+      publicOrigin,
+    )!;
+    expect(withSocket.socket).toBe('/run/madres-order-pad/admin.sock');
+    const pdfLocal = parseAdminConfig(
+      { ORDER_PAD_ADMIN_ORIGIN: 'http://localhost:4178' },
+      new URL('http://localhost:4176'),
+      'pdf',
+    )!;
+    expect(pdfLocal.origin.origin).toBe('http://localhost:4178');
+    const escposLocal = parseAdminConfig(
+      { ORDER_PAD_ADMIN_ORIGIN: 'http://localhost:4178' },
+      new URL('http://localhost:4176'),
+      'escpos',
+    )!;
+    expect(escposLocal.origin.origin).toBe('http://localhost:4178');
   });
 
-  it.each(Object.keys(valid))('refuses a partial setup without %s', (key) => {
+  it('refuses setting both port and socket or missing origin', () => {
     expect(() =>
-      parseAdminConfig({ ...valid, [key]: undefined }, publicOrigin),
-    ).toThrow(key);
+      parseAdminConfig(
+        {
+          ...valid,
+          ORDER_PAD_ADMIN_PORT: '4178',
+          ORDER_PAD_ADMIN_SOCKET: '/run/madres-order-pad/admin.sock',
+        },
+        publicOrigin,
+      ),
+    ).toThrow('not both');
+    expect(() =>
+      parseAdminConfig({ ORDER_PAD_ADMIN_PORT: '4178' }, publicOrigin),
+    ).toThrow('ORDER_PAD_ADMIN_ORIGIN');
   });
 
   it.each([
-    'http://station.example.ts.net:8443',
-    'https://orders.example.com:8443',
-    'https://station.example.ts.net.evil.test',
-    'https://station.example.ts.net:8443/admin',
-    'https://user@station.example.ts.net:8443',
+    'http://orders-admin.madrestacoshop.com',
+    'https://orders-admin.madrestacoshop.com/admin',
+    'https://user@orders-admin.madrestacoshop.com',
     'not a url',
   ])('refuses admin origin %s', (origin) => {
     expect(() =>
-      parseAdminConfig(
-        { ...valid, ORDER_PAD_ADMIN_ORIGIN: origin },
-        publicOrigin,
-      ),
+      parseAdminConfig({ ORDER_PAD_ADMIN_ORIGIN: origin }, publicOrigin),
     ).toThrow('ORDER_PAD_ADMIN_ORIGIN');
   });
 
   it('refuses the public origin as the admin origin', () => {
-    const tailnet = new URL('https://station.example.ts.net');
     expect(() =>
       parseAdminConfig(
-        { ...valid, ORDER_PAD_ADMIN_ORIGIN: tailnet.origin },
-        tailnet,
+        { ORDER_PAD_ADMIN_ORIGIN: publicOrigin.origin },
+        publicOrigin,
       ),
     ).toThrow('differs from ORDER_PAD_ORIGIN');
+  });
+
+  it.each(['80', '4176', '70000', 'abc'])('refuses admin port %j', (port) => {
+    expect(() =>
+      parseAdminConfig(
+        { ...valid, ORDER_PAD_ADMIN_PORT: port },
+        publicOrigin,
+        'cups',
+        4176,
+      ),
+    ).toThrow('ORDER_PAD_ADMIN_PORT');
   });
 
   it.each(['admin.sock', './run/admin.sock', '', `/${'a'.repeat(107)}`])(
@@ -158,31 +206,21 @@ describe('tailnet admin configuration', () => {
     },
   );
 
-  it.each([
-    '',
-    'order-pad-admin',
-    'madrestacoshop.com',
-    'madrestacoshop.com/',
-    'Madrestacoshop.com/cap/admin',
-    'madrestacoshop.com/cap/order pad',
-    'tailscale.com/cap/drive',
-    'login.tailscale.com/cap/x',
-  ])('refuses capability %j', (capability) => {
+  it('refuses retired Tailscale capability and login allowlist env vars', () => {
     expect(() =>
       parseAdminConfig(
-        { ...valid, ORDER_PAD_ADMIN_CAPABILITY: capability },
+        { ...valid, ORDER_PAD_ADMIN_LOGINS: 'owner@example.com' },
         publicOrigin,
       ),
-    ).toThrow('ORDER_PAD_ADMIN_CAPABILITY');
-  });
-
-  it('refuses the retired login allowlist instead of ignoring it', () => {
-    for (const env of [
-      { ...valid, ORDER_PAD_ADMIN_LOGINS: 'owner@example.com' },
-      { ORDER_PAD_ADMIN_LOGINS: 'owner@example.com' },
-    ])
-      expect(() => parseAdminConfig(env, publicOrigin)).toThrow(
-        'ORDER_PAD_ADMIN_LOGINS is no longer used',
-      );
+    ).toThrow('ORDER_PAD_ADMIN_LOGINS is no longer used');
+    expect(() =>
+      parseAdminConfig(
+        {
+          ...valid,
+          ORDER_PAD_ADMIN_CAPABILITY: 'madrestacoshop.com/cap/admin',
+        },
+        publicOrigin,
+      ),
+    ).toThrow('ORDER_PAD_ADMIN_CAPABILITY is no longer used');
   });
 });

@@ -85,22 +85,7 @@ export function parseAuthConfig(env: NodeJS.ProcessEnv) {
   const proxy = env.ORDER_PAD_PROXY ?? 'direct';
   if (proxy !== 'direct' && proxy !== 'cloudflare')
     throw new Error('ORDER_PAD_PROXY must be direct or cloudflare.');
-  const sitekey = env.ORDER_PAD_TURNSTILE_SITE_KEY;
-  const turnstileSecret = env.ORDER_PAD_TURNSTILE_SECRET_KEY;
-  if (
-    !sitekey ||
-    sitekey.length < 3 ||
-    sitekey.length > 200 ||
-    /[^\w-]/.test(sitekey) ||
-    !turnstileSecret ||
-    turnstileSecret.length < 3 ||
-    turnstileSecret.length > 200 ||
-    /[^\w-]/.test(turnstileSecret)
-  )
-    throw new Error(
-      'Configure ORDER_PAD_TURNSTILE_SITE_KEY and ORDER_PAD_TURNSTILE_SECRET_KEY.',
-    );
-  return Object.freeze({ proxy, sitekey, turnstileSecret });
+  return Object.freeze({ proxy });
 }
 export type AuthConfig = ReturnType<typeof parseAuthConfig>;
 /** A short browser and platform name for the admin page; it is a hint, never trusted. */
@@ -200,7 +185,6 @@ export class PostgresAuth implements Authentication {
     readonly origin: URL,
     readonly config: AuthConfig,
     private now = () => new Date(),
-    private send: typeof fetch = fetch,
   ) {}
   async initialize() {
     this.dummy = await codeHash(secret());
@@ -297,41 +281,6 @@ export class PostgresAuth implements Authentication {
   async ratePage(ip: string) {
     await this.rate('page:' + ip, 120, 60);
   }
-  private async turnstile(value: unknown, action: string, ip: string) {
-    if (typeof value !== 'string' || !value || value.length > 2048)
-      throw new AuthError(400, 'Complete the verification and try again.');
-    let valid = false;
-    try {
-      const response = await this.send(
-        'https://challenges.cloudflare.com/turnstile/v0/siteverify',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(5000),
-          body: JSON.stringify({
-            secret: this.config.turnstileSecret,
-            response: value,
-            remoteip: ip,
-          }),
-        },
-      );
-      const result = await response.json();
-      valid =
-        response.ok &&
-        result?.success === true &&
-        result.hostname === this.origin.hostname &&
-        result.action === action;
-    } catch {
-      /* Verification outages never grant access. */
-    }
-    if (!valid) {
-      await this.audit(this.database, 'turnstile-rejected', undefined, ip);
-      throw new AuthError(
-        403,
-        'Verification failed. Refresh the verification and try again.',
-      );
-    }
-  }
   private async clearFailureReservations(tx: Transaction, keys: string[]) {
     for (const key of keys)
       await tx.$executeRaw`UPDATE auth_rates SET count = GREATEST(0, count - 1) WHERE key = ${digest(key)}`;
@@ -343,7 +292,7 @@ export class PostgresAuth implements Authentication {
     context: AuthContext,
   ): Promise<AuthReply> {
     if (method === 'GET' && path === '/api/auth/config')
-      return { body: { sitekey: this.config.sitekey } };
+      return { body: { ok: true } };
     if (method === 'GET' && path === '/api/auth/session') {
       if (!context.identity) throw new AuthError(401, 'Sign in to continue.');
       return { body: parseAuthSession(context.identity) };
@@ -368,7 +317,6 @@ export class PostgresAuth implements Authentication {
     }
     await this.rate('operation:' + context.ip, 10, 60);
     const code = accessCode(body.code);
-    await this.turnstile(body.turnstile, 'login', context.ip);
     // The global limit bounds guessing spread across many addresses.
     const keys = ['code-ip:' + context.ip, 'code-global'];
     await this.rate(keys[0], 5, 900);
