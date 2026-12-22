@@ -1,6 +1,6 @@
 import { adminDocument } from './admin-page';
 
-/** The passkey-authenticated station controls page: queue toggle, number reset and tally reset. */
+/** The passkey-authenticated station controls page: printer mode, queue toggle, number reset and tally reset. */
 export function stationPage(nonce: string, host: string) {
   return adminDocument({
     nonce,
@@ -25,6 +25,34 @@ export function stationPage(nonce: string, host: string) {
 <span class="alert-title"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></svg><span id="alert-title"></span></span>
 <p class="body" id="alert-text"></p>
 <button type="button" class="danger-solid" id="check-status">Check station status</button>
+</section>
+<section class="card" id="printer-card" aria-labelledby="printer-title" hidden>
+<div class="top">
+<h2 class="eyebrow" id="printer-title">Receipt printer</h2>
+<span id="printer-badge" class="badge">USB (CUPS)</span>
+</div>
+<p class="detail" id="printer-detail"></p>
+<p class="note" id="printer-status-note" hidden></p>
+<div class="hw-list" id="printer-hardware" aria-label="Printer hardware status" hidden></div>
+<form class="add" id="printer-form" novalidate>
+<div class="actions" role="group" aria-label="Printer mode" id="printer-mode-group">
+<button type="button" class="secondary" id="mode-escpos" aria-pressed="false">Network (Epson ESC/POS)</button>
+<button type="button" class="secondary" id="mode-cups" aria-pressed="false">USB (CUPS)</button>
+</div>
+<div id="printer-network-fields" class="add" hidden>
+<div class="field">
+<label for="printer-host">Printer IP address or hostname</label>
+<input id="printer-host" type="text" autocomplete="off" inputmode="url" placeholder="192.168.1.50">
+</div>
+<div class="field">
+<label for="printer-port">TCP port</label>
+<input id="printer-port" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="9100">
+</div>
+</div>
+<p class="small" id="printer-cups-note" hidden></p>
+<p class="note" id="printer-dev-note" hidden>PDF development mode is active. Restart with ORDER_PAD_PRINT_MODE=escpos or cups to switch physical printers.</p>
+<div class="actions"><button type="submit" class="primary large" id="save-printer">Save printer settings</button></div>
+</form>
 </section>
 <section class="card" id="queue-card" aria-labelledby="queue-title" hidden>
 <div class="top">
@@ -84,6 +112,80 @@ const lost = 'The change may already have happened. Nothing was retried. Check s
 let state = { kind: 'loading' };
 let busy = false;
 let pendingConfirm;
+let selectedPrinterMode = 'cups';
+function syncPrinterInputs(printer) {
+  selectedPrinterMode = printer.mode === 'escpos' ? 'escpos' : 'cups';
+  $('printer-host').value = printer.host || '';
+  $('printer-port').value = String(printer.port || 9100);
+}
+function renderPrinter(s) {
+  const p = s.printer;
+  const pBadge = $('printer-badge');
+  const label = p.mode === 'escpos' ? 'Network (ESC/POS)' : p.mode === 'pdf' ? 'PDF dev' : 'USB (CUPS)';
+  pBadge.textContent = label;
+  pBadge.className = 'badge' + (s.printerStatus ? (s.printerStatus.ready ? ' active' : ' unavailable') : '');
+  $('printer-detail').textContent = p.mode === 'escpos'
+    ? 'Prints directly to an Epson TM-T88V over TCP port ' + p.port + ' without CUPS. Switch back to USB (CUPS) anytime.'
+    : p.mode === 'pdf'
+      ? 'Saving receipt PDFs on this server for development.'
+      : 'Prints through the local Linux CUPS queue (“' + p.cupsQueue + '”). Switch to Network (ESC/POS) to print directly to an Ethernet Epson TM-T88V.';
+  const statusNote = $('printer-status-note');
+  const hw = s.printerStatus && s.printerStatus.hardware;
+  if (s.printerStatus && typeof s.printerStatus.message === 'string') {
+    statusNote.className = 'note' + (!s.printerStatus.ready ? ' failed' : hw && hw.paperLow ? ' warning' : '');
+    statusNote.textContent = s.printerStatus.message;
+    statusNote.hidden = false;
+  } else {
+    statusNote.hidden = true;
+  }
+  const hwBox = $('printer-hardware');
+  if (hw) {
+    hwBox.replaceChildren();
+    const chips = [
+      { text: hw.online ? 'Online' : 'Offline', tone: hw.online ? '' : 'bad' },
+      { text: hw.coverOpen ? 'Cover open' : 'Cover closed', tone: hw.coverOpen ? 'bad' : '' },
+      { text: hw.paperOut ? 'Out of paper' : hw.paperLow ? 'Paper low' : 'Paper OK', tone: hw.paperOut ? 'bad' : hw.paperLow ? 'warn' : '' },
+      ...(hw.error ? [{ text: 'Hardware error', tone: 'bad' }] : []),
+    ];
+    for (const item of chips) {
+      const span = document.createElement('span');
+      span.className = 'hw-chip' + (item.tone ? ' ' + item.tone : '');
+      span.textContent = item.text;
+      hwBox.append(span);
+    }
+    hwBox.hidden = false;
+  } else {
+    hwBox.hidden = true;
+  }
+  const canSwitch = p.canSwitch;
+  $('printer-mode-group').hidden = !canSwitch;
+  $('printer-dev-note').hidden = canSwitch;
+  $('save-printer').hidden = !canSwitch;
+  const escBtn = $('mode-escpos');
+  const cupsBtn = $('mode-cups');
+  escBtn.className = selectedPrinterMode === 'escpos' ? 'primary' : 'secondary';
+  escBtn.setAttribute('aria-pressed', String(selectedPrinterMode === 'escpos'));
+  escBtn.disabled = busy || !canSwitch;
+  cupsBtn.className = selectedPrinterMode === 'cups' ? 'primary' : 'secondary';
+  cupsBtn.setAttribute('aria-pressed', String(selectedPrinterMode === 'cups'));
+  cupsBtn.disabled = busy || !canSwitch || !p.cupsAvailable;
+  $('printer-network-fields').hidden = !canSwitch || selectedPrinterMode !== 'escpos';
+  $('printer-host').disabled = busy || !canSwitch;
+  $('printer-port').disabled = busy || !canSwitch;
+  const cupsNote = $('printer-cups-note');
+  if (canSwitch && selectedPrinterMode === 'cups') {
+    cupsNote.textContent = p.cupsAvailable
+      ? 'Uses local USB CUPS queue “' + p.cupsQueue + '” (set by ORDER_PAD_QUEUE). Any saved network address is kept if you switch back.'
+      : 'USB (CUPS) printing requires Linux.';
+    cupsNote.hidden = false;
+  } else if (canSwitch && !p.cupsAvailable) {
+    cupsNote.textContent = 'USB (CUPS) is unavailable on this operating system; only Network (ESC/POS) can be selected here.';
+    cupsNote.hidden = false;
+  } else {
+    cupsNote.hidden = true;
+  }
+  $('save-printer').disabled = busy || !canSwitch;
+}
 function render() {
   const s = state;
   const ready = s.kind === 'ready';
@@ -94,11 +196,13 @@ function render() {
     : s.kind === 'unavailable' ? s.error
     : s.checkedAt ? 'Checked ' + clock(s.checkedAt) + '.' : '';
   $('retry').hidden = s.kind !== 'unavailable';
+  $('printer-card').hidden = !ready;
   $('queue-card').hidden = !ready;
   $('tally-card').hidden = !ready;
   $('numbering-card').hidden = !ready;
   for (const id of ['refresh', 'retry', 'check-status', 'go']) $(id).disabled = busy;
   if (!ready) return;
+  renderPrinter(s);
   const qBadge = $('queue-badge');
   qBadge.className = 'badge' + (s.trackingEnabled ? ' active' : '');
   qBadge.textContent = s.trackingEnabled ? 'On' : 'Off';
@@ -145,16 +249,24 @@ function render() {
   }
   $('reset-numbers').disabled = busy || blockedByOpen || alreadyReset;
 }
-function accept(body) {
+function accept(body, resetPrinterForm = false) {
   if (
     !body ||
     typeof body.trackingEnabled !== 'boolean' ||
     !Number.isSafeInteger(body.lastNumber) ||
     !Number.isSafeInteger(body.nextNumber) ||
     !Number.isSafeInteger(body.openOrders) ||
-    !Number.isSafeInteger(body.tacosToday)
+    !Number.isSafeInteger(body.tacosToday) ||
+    !body.printer ||
+    typeof body.printer.mode !== 'string' ||
+    typeof body.printer.host !== 'string' ||
+    !Number.isSafeInteger(body.printer.port) ||
+    typeof body.printer.cupsQueue !== 'string' ||
+    typeof body.printer.canSwitch !== 'boolean' ||
+    typeof body.printer.cupsAvailable !== 'boolean'
   )
     throw new Error('The station sent unexpected status data. Check again.');
+  const previousStatus = state.kind === 'ready' ? state.printerStatus : undefined;
   state = {
     kind: 'ready',
     trackingEnabled: body.trackingEnabled,
@@ -162,8 +274,11 @@ function accept(body) {
     nextNumber: body.nextNumber,
     openOrders: body.openOrders,
     tacosToday: body.tacosToday,
+    printer: body.printer,
+    printerStatus: body.printerStatus ?? previousStatus,
     checkedAt: new Date(),
   };
+  if (resetPrinterForm) syncPrinterInputs(body.printer);
 }
 function showAlert(title, text) {
   $('alert-title').textContent = title;
@@ -182,14 +297,14 @@ async function refresh() {
     if (response.status === 401) { location.reload(); return; }
     const body = await response.json();
     if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : '');
-    accept(body);
+    accept(body, true);
   } catch (error) {
     state = { kind: 'unavailable', error: error.message || 'Check that the station and its database are running, then check again.' };
   }
   state.checkedAt = new Date();
   render();
 }
-async function change(payload, onDone) {
+async function change(payload, onDone, resetPrinterForm = false) {
   if (busy || state.kind !== 'ready') return false;
   busy = true;
   $('notice').hidden = true;
@@ -211,7 +326,7 @@ async function change(payload, onDone) {
       if (response.status === 409) { busy = false; await refresh(); return false; }
       return false;
     }
-    accept(body);
+    accept(body, resetPrinterForm);
     showNotice(onDone(body));
     ok = true;
   } catch {
@@ -233,6 +348,32 @@ function ask({ title, detail, action, run }) {
 $('refresh').addEventListener('click', refresh);
 $('retry').addEventListener('click', refresh);
 $('check-status').addEventListener('click', () => { $('alert').hidden = true; refresh(); });
+$('mode-escpos').addEventListener('click', () => {
+  if (busy || state.kind !== 'ready' || !state.printer.canSwitch) return;
+  selectedPrinterMode = 'escpos';
+  render();
+});
+$('mode-cups').addEventListener('click', () => {
+  if (busy || state.kind !== 'ready' || !state.printer.canSwitch || !state.printer.cupsAvailable) return;
+  selectedPrinterMode = 'cups';
+  render();
+});
+$('printer-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (busy || state.kind !== 'ready' || !state.printer.canSwitch) return;
+  const host = $('printer-host').value.trim();
+  const port = $('printer-port').value.trim();
+  const payload = selectedPrinterMode === 'escpos'
+    ? { command: 'setPrinter', mode: 'escpos', host, ...(port ? { port } : {}) }
+    : { command: 'setPrinter', mode: 'cups' };
+  change(
+    payload,
+    (body) => body.printer.mode === 'escpos'
+      ? 'Switched receipt printer to Network (ESC/POS) at ' + body.printer.host + ':' + body.printer.port + '.'
+      : 'Switched receipt printer to USB (CUPS) queue “' + body.printer.cupsQueue + '”.',
+    true,
+  );
+});
 $('toggle-queue').addEventListener('click', () => {
   if (busy || state.kind !== 'ready') return;
   const next = !state.trackingEnabled;

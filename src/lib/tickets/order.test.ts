@@ -20,12 +20,16 @@ import {
   newDraft,
   orderByMenu,
   parseDraft,
+  plateToppingState,
   prepareDraftForPrint,
   removeLine,
   removePlate,
   selectPlate,
+  setPlateToppings,
   splitLineToppings,
   togglePlateSide,
+  togglePlateTopping,
+  toppings,
   type OrderDraft,
   type Plate,
 } from './order';
@@ -408,6 +412,90 @@ describe('taco orders built from plates of lines', () => {
       'Invalid taco line',
     );
     expect(() => splitLineToppings(d, 0, 0, [], 0)).toThrow('whole number');
+  });
+
+  it('toggles a topping across an entire plate while preserving other line customizations', () => {
+    let d = add(add(add(newDraft(), 'Asada', 2), 'Chicken', 1), 'Chorizo', 1);
+    d = changeLineToppings(d, 0, 1, ['Cilantro']);
+    expect(plateToppingState(d.plates[0], 'Onion')).toBe('on');
+    expect(plateToppingState(d.plates[0], 'Cilantro')).toBe('mixed');
+    // Leaving Onion off on the whole plate preserves Chicken's no-cilantro.
+    d = togglePlateTopping(d, 0, 'Onion');
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 2, without: ['Onion'] },
+      { protein: 'Chicken', quantity: 1, without: ['Cilantro', 'Onion'] },
+      { protein: 'Chorizo', quantity: 1, without: ['Onion'] },
+    ]);
+    expect(plateToppingState(d.plates[0], 'Onion')).toBe('off');
+    expect(plateToppingState(d.plates[0], 'Cilantro')).toBe('mixed');
+    // Tapping a mixed topping turns it off for every line on the plate.
+    d = togglePlateTopping(d, 0, 'Cilantro');
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 2, without: ['Cilantro', 'Onion'] },
+      { protein: 'Chicken', quantity: 1, without: ['Cilantro', 'Onion'] },
+      { protein: 'Chorizo', quantity: 1, without: ['Cilantro', 'Onion'] },
+    ]);
+    expect(plateToppingState(d.plates[0], 'Cilantro')).toBe('off');
+    // Tapping an all-off topping restores it for every line while leaving others off.
+    d = togglePlateTopping(d, 0, 'Onion');
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 2, without: ['Cilantro'] },
+      { protein: 'Chicken', quantity: 1, without: ['Cilantro'] },
+      { protein: 'Chorizo', quantity: 1, without: ['Cilantro'] },
+    ]);
+    expect(plateToppingState(d.plates[0], 'Onion')).toBe('on');
+    // Adding a new taco afterwards still starts with all toppings.
+    d = addTaco(d, 'Adobada');
+    expect(d.plates[0].lines.at(-1)).toEqual({
+      protein: 'Adobada',
+      quantity: 1,
+    });
+    expect(plateToppingState(d.plates[0], 'Cilantro')).toBe('mixed');
+    // Only the targeted plate changes in a multi-plate order.
+    d = add(addPlate(d), 'Asada', 2);
+    d = togglePlateTopping(d, 1, 'Onion');
+    expect(plateToppingState(d.plates[1], 'Onion')).toBe('off');
+    expect(plateToppingState(d.plates[0], 'Onion')).toBe('on');
+  });
+
+  it('merges duplicate lines on whole-plate topping changes and supports Plain / All toppings', () => {
+    let d = add(newDraft(), 'Asada', 3);
+    d = splitLineToppings(d, 0, 0, ['Onion']);
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 2 },
+      { protein: 'Asada', quantity: 1, without: ['Onion'] },
+    ]);
+    expect(plateToppingState(d.plates[0], 'Onion')).toBe('mixed');
+    // Toggling Onion on the whole plate merges both Asada lines into 3 Asada, no onion.
+    d = togglePlateTopping(d, 0, 'Onion');
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 3, without: ['Onion'] },
+    ]);
+    // Set whole plate Plain, then back to All toppings.
+    d = add(d, 'Chicken', 1);
+    d = setPlateToppings(d, 0, toppings);
+    expect(d.plates[0].lines).toEqual([
+      {
+        protein: 'Asada',
+        quantity: 3,
+        without: ['Cilantro', 'Cabbage', 'Onion'],
+      },
+      {
+        protein: 'Chicken',
+        quantity: 1,
+        without: ['Cilantro', 'Cabbage', 'Onion'],
+      },
+    ]);
+    d = setPlateToppings(d, 0, []);
+    expect(d.plates[0].lines).toEqual([
+      { protein: 'Asada', quantity: 3 },
+      { protein: 'Chicken', quantity: 1 },
+    ]);
+    // Empty plate is a safe no-op; invalid plate or submitted order throws.
+    expect(togglePlateTopping(newDraft(), 0, 'Onion')).toEqual(newDraft());
+    expect(setPlateToppings(newDraft(), 0, toppings)).toEqual(newDraft());
+    expect(() => togglePlateTopping(d, 5, 'Onion')).toThrow('Invalid plate');
+    expect(() => setPlateToppings(d, 5, [])).toThrow('Invalid plate');
   });
 
   it('refuses changes to a submitted order', () => {

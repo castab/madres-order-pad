@@ -28,6 +28,12 @@ model Station {
   tallyAfterEvent BigInt @default(0) @map("tally_after_event")
   /// Whether the On the Grill queue screen is enabled; toggled from the admin console.
   trackingEnabled Boolean @default(false) @map("tracking_enabled")
+  /// Active physical printer mode ('cups' or 'escpos'); null falls back to ORDER_PAD_PRINT_MODE.
+  printerMode String? @map("printer_mode")
+  /// Network ESC/POS printer IPv4 address or hostname; null falls back to ORDER_PAD_PRINTER_HOST.
+  printerHost String? @map("printer_host")
+  /// Network ESC/POS printer TCP port (default 9100); null falls back to ORDER_PAD_PRINTER_PORT.
+  printerPort Int? @map("printer_port")
   @@map("station")
 }
 

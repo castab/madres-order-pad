@@ -14,7 +14,12 @@ import {
 import { createServer, type IncomingMessage } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
-import type { PdfOutput, PrintOutput } from './output';
+import {
+  probePrinterStatus,
+  type PdfOutput,
+  type PrinterProbeStatus,
+  type PrintOutput,
+} from './output';
 import { parseRequest, type Printing } from './printing';
 import { parseTicket } from '../src/lib/tickets/ticket';
 import { OrderNotFound, type Orders } from './orders';
@@ -83,11 +88,12 @@ export function createApp({
   proxy = 'direct',
   now = () => new Date(),
   pdfOutput,
+  checkPrinter,
 }: {
   origin: URL;
   port: number;
   root: string;
-  cups: Pick<PrintOutput, 'check' | 'queue'>;
+  cups: Pick<PrintOutput, 'check' | 'queue' | 'mode' | 'resolve'>;
   printing: Pick<Printing, 'print'> & Partial<Pick<Printing, 'receipt'>>;
   orders: Pick<
     Orders,
@@ -105,6 +111,7 @@ export function createApp({
   proxy?: 'direct' | 'cloudflare';
   trackingEnabled?: boolean | (() => Promise<boolean> | boolean);
   pdfOutput?: Pick<PdfOutput, 'check' | 'read'>;
+  checkPrinter?: (fresh?: boolean) => Promise<PrinterProbeStatus>;
   /** The service clock; the tally day starts at 04:00 in its time zone. */
   now?: () => Date;
 }) {
@@ -497,25 +504,13 @@ export function createApp({
         return;
       }
       if (req.method === 'GET' && path === '/api/printer') {
-        try {
-          if (pdfOutput) await pdfOutput.check();
-          else await cups.check();
-          json(200, {
-            ready: true,
-            mode: pdfOutput ? 'pdf' : 'cups',
-            queue: pdfOutput ? 'PDF files' : cups.queue,
-            message: pdfOutput
-              ? 'PDF development mode — no physical printing. Receipt PDFs are saved on this server.'
-              : `CUPS queue ${cups.queue} is configured for USB. Physical printer status is unverified.`,
-          });
-        } catch (error) {
-          json(200, {
-            ready: false,
-            mode: pdfOutput ? 'pdf' : 'cups',
-            queue: pdfOutput ? 'PDF files' : cups.queue,
-            message: `${(error as Error).message} ${pdfOutput ? 'Check the PDF directory and font.' : 'Check CUPS on Mint.'}`,
-          });
-        }
+        const fresh = req.headers['x-printer-refresh'] === '1';
+        json(
+          200,
+          checkPrinter
+            ? await checkPrinter(fresh)
+            : await probePrinterStatus(cups, pdfOutput),
+        );
         return;
       }
       if (req.method === 'GET' && receipt && pdfOutput) {

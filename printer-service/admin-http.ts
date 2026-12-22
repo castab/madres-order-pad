@@ -22,13 +22,14 @@ import { adminDocument, adminLoginPage } from './admin-page';
 import { menuPage } from './admin-menu-page';
 import { stationPage } from './admin-station-page';
 import { NumberingRefused } from './numbering';
-import type { StationAdmin } from './station-settings';
+import { PrinterSettingsRefused, type StationAdmin } from './station-settings';
 import {
   AdminAuthError,
   adminSessionSeconds,
   type AdminAuth,
 } from './admin-auth';
-import type { AdminConfig } from './config';
+import type { AdminConfig, PrintMode } from './config';
+import type { PrinterProbeStatus } from './output';
 import type { MenuStore } from './menu-database';
 import {
   MenuConflict,
@@ -86,6 +87,7 @@ export function createAdminApp({
   access,
   menu,
   station,
+  checkPrinter,
   slip,
   slipMode = 'cups',
   assets,
@@ -97,8 +99,9 @@ export function createAdminApp({
   access: AdminAccess;
   menu: AdminMenu;
   station: StationAdmin;
+  checkPrinter?: () => Promise<PrinterProbeStatus>;
   slip: (code: string, redeemBy: Date) => Promise<string>;
-  slipMode?: 'cups' | 'pdf';
+  slipMode?: PrintMode;
   log?: (message: string) => void;
 }): Server {
   let changing = false;
@@ -561,7 +564,23 @@ export function createAdminApp({
           });
           return;
         }
-        json(200, current);
+        const printerStatus = checkPrinter
+          ? await checkPrinter().catch((): PrinterProbeStatus => ({
+              ready: false,
+              mode: current.printer.mode,
+              queue:
+                current.printer.mode === 'escpos'
+                  ? current.printer.host
+                    ? `${current.printer.host}:${current.printer.port}`
+                    : 'Not configured'
+                  : current.printer.cupsQueue,
+              message: 'Could not check printer status.',
+            }))
+          : undefined;
+        json(200, {
+          ...current,
+          ...(printerStatus && { printerStatus }),
+        });
         return;
       }
       if (req.method === 'POST' && path === adminStationPath) {
@@ -569,6 +588,9 @@ export function createAdminApp({
         const body = (await readJson(req, 1024)) as {
           command?: unknown;
           enabled?: unknown;
+          mode?: unknown;
+          host?: unknown;
+          port?: unknown;
           confirm?: unknown;
           requestId?: unknown;
         } | null;
@@ -587,6 +609,26 @@ export function createAdminApp({
             throw new BadRequest(
               400,
               'Choose whether the queue should be on or off. Nothing changed.',
+            );
+        } else if (command === 'setPrinter') {
+          if (body?.mode !== 'cups' && body?.mode !== 'escpos')
+            throw new BadRequest(
+              400,
+              'Choose either Network (ESC/POS) or USB (CUPS) printing. Nothing changed.',
+            );
+          if (body.host !== undefined && typeof body.host !== 'string')
+            throw new BadRequest(
+              400,
+              'Enter a valid printer IP address or hostname. Nothing changed.',
+            );
+          if (
+            body.port !== undefined &&
+            typeof body.port !== 'number' &&
+            typeof body.port !== 'string'
+          )
+            throw new BadRequest(
+              400,
+              'Printer port must be a whole number from 1 to 65535. Nothing changed.',
             );
         } else if (
           (command !== 'resetNumbers' && command !== 'resetTally') ||
@@ -617,9 +659,11 @@ export function createAdminApp({
         const action =
           command === 'setTracking'
             ? `queue ${body!.enabled ? 'enable' : 'disable'}`
-            : command === 'resetNumbers'
-              ? 'order number reset'
-              : 'taco tally reset';
+            : command === 'setPrinter'
+              ? `printer change to ${body!.mode}`
+              : command === 'resetNumbers'
+                ? 'order number reset'
+                : 'taco tally reset';
         try {
           if (command === 'setTracking') {
             let next;
@@ -635,6 +679,46 @@ export function createAdminApp({
             }
             log(`Station ${action} by ${actor}.`);
             json(200, { kind: 'tracking', ...next });
+            return;
+          }
+          if (command === 'setPrinter') {
+            let next;
+            try {
+              const rawPort = body!.port;
+              const port =
+                rawPort === undefined || rawPort === ''
+                  ? undefined
+                  : typeof rawPort === 'number'
+                    ? rawPort
+                    : /^\d+$/.test((rawPort as string).trim())
+                      ? Number((rawPort as string).trim())
+                      : NaN;
+              next = await station.setPrinter({
+                mode: body!.mode as 'cups' | 'escpos',
+                ...(body!.host !== undefined && { host: body!.host as string }),
+                ...(port !== undefined && { port }),
+              });
+            } catch (error) {
+              if (error instanceof PrinterSettingsRefused) {
+                json(409, { error: error.message });
+                return;
+              }
+              log(`Station ${action} by ${actor} was not confirmed.`);
+              json(503, {
+                error:
+                  'The station couldn’t confirm the printer change. Check station status before trying again. Nothing was retried.',
+              });
+              return;
+            }
+            const printerStatus = checkPrinter
+              ? await checkPrinter().catch(() => undefined)
+              : undefined;
+            log(`Station ${action} by ${actor}.`);
+            json(200, {
+              kind: 'printer',
+              ...next,
+              ...(printerStatus && { printerStatus }),
+            });
             return;
           }
           if (command === 'resetNumbers') {

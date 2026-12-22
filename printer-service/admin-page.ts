@@ -108,6 +108,11 @@ button.icon{min-width:44px;padding:0 12px;font-size:16px;letter-spacing:0}
 .metric{padding:12px;border-radius:var(--radius-input);background:var(--barro-tan-50);display:flex;flex-direction:column;gap:2px}
 .metric-value{font:700 22px/1.15 var(--font-mono);color:var(--luna-brown-900)}
 .metric-label{font:600 11px/1.3 var(--font-sans);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-500)}
+.note.warning{background:var(--sol-yellow-100);border-color:var(--sol-yellow-500);color:var(--luna-brown-900)}
+.hw-list{display:flex;flex-wrap:wrap;gap:6px}
+.hw-chip{padding:4px 10px;border-radius:var(--radius-pill);background:var(--barro-tan-50);border:1px solid var(--luna-brown-300);font:600 12px/1.3 var(--font-sans);color:var(--luna-brown-900)}
+.hw-chip.warn{background:var(--sol-yellow-100);border-color:var(--sol-yellow-500);color:var(--sol-yellow-700)}
+.hw-chip.bad{background:var(--state-danger-tint);border-color:var(--state-danger);color:var(--state-danger)}
 `;
 
 const pages = [

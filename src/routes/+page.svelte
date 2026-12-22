@@ -19,6 +19,9 @@
     changeLineQuantity,
     changeLineToppings,
     splitLineToppings,
+    plateToppingState,
+    togglePlateTopping,
+    setPlateToppings,
     removeLine as removeDraftLine,
     commitLine,
     addPlate as addDraftPlate,
@@ -69,9 +72,18 @@
   let session: PrintSession;
   let sending = $state(false);
   let checkingPrinter = $state(false);
+  let printerProbeInflight = false;
   let printerStatus = $state<LinuxPrinterStatus>({
     ready: false,
-    message: 'Checking the server’s USB printer…',
+    message: 'Checking the server’s printer…',
+  });
+  const printerIssueTitle = $derived.by(() => {
+    const hw = printerStatus.hardware;
+    if (hw?.coverOpen) return 'Printer cover is open';
+    if (hw?.paperOut) return 'Printer is out of paper';
+    if (hw?.error) return 'Printer error';
+    if (hw && !hw.online) return 'Printer is offline';
+    return 'Printer unavailable';
   });
   let outputConfirmed = $state(false);
   /** Asked for at print time only; it clears after every accepted print. */
@@ -214,10 +226,13 @@
     return counts;
   });
   /**
-   * The taco line whose inline toppings drawer is currently expanded in This order.
-   * At most one line expands at a time; tapping a protein collapses it.
+   * The taco line or whole-plate toppings drawer currently expanded in This order.
+   * At most one drawer expands at a time; tapping a protein collapses it.
    */
-  let expandedTarget = $state<{ plate: number; key: string }>();
+  let expandedTarget = $state<
+    | { kind: 'line'; plate: number; key: string }
+    | { kind: 'plate'; plate: number }
+  >();
   /** When true and the expanded line has multiple tacos, the next topping edit splits 1 off. */
   let splitOne = $state(false);
   /** The active plate's standard (all-toppings) line that a protein tap adds to, if any. */
@@ -226,17 +241,71 @@
   const isLineExpanded = (plate: number, line: Plate['lines'][number]) =>
     !!draft &&
     !draft.submittedTicketId &&
-    expandedTarget?.plate === plate &&
+    expandedTarget?.kind === 'line' &&
+    expandedTarget.plate === plate &&
     expandedTarget.key === lineKey(line);
+  const isPlateExpanded = (plate: number) =>
+    !!draft &&
+    !draft.submittedTicketId &&
+    expandedTarget?.kind === 'plate' &&
+    expandedTarget.plate === plate &&
+    (draft.plates[plate]?.lines.length ?? 0) > 0;
+  function plateSummary(plate: Plate) {
+    const anyWithout = plate.lines.some(
+      (line) => (line.without?.length ?? 0) > 0,
+    );
+    const allPlain =
+      plate.lines.length > 0 &&
+      plate.lines.every((line) =>
+        toppings.every((name) => line.without?.includes(name)),
+      );
+    if (!anyWithout) {
+      return {
+        anyWithout: false,
+        allPlain: false,
+        hasChanges: false,
+        label: 'Plate toppings',
+      };
+    }
+    const firstNote = toppingNote(plate.lines[0].without);
+    const uniform = plate.lines.every(
+      (line) => toppingNote(line.without) === firstNote,
+    );
+    return {
+      anyWithout: true,
+      allPlain,
+      hasChanges: true,
+      label: uniform ? `Plate: ${firstNote}` : 'Plate: Mixed',
+    };
+  }
+  function togglePlateEditor(plate: number) {
+    if (!draft || !editable || !draft.plates[plate]?.lines.length) return;
+    if (expandedTarget?.kind === 'plate' && expandedTarget.plate === plate) {
+      expandedTarget = undefined;
+    } else {
+      expandedTarget = { kind: 'plate', plate };
+    }
+    splitOne = false;
+  }
+  function applyPlateTopping(plate: number, topping: string) {
+    applyChange((d) => togglePlateTopping(d, plate, topping));
+  }
+  function applyAllPlateToppings(plate: number, without: readonly string[]) {
+    applyChange((d) => setPlateToppings(d, plate, without));
+  }
   function toggleLineEditor(plate: number, line: number) {
     if (!draft || !editable) return;
     const target = draft.plates[plate]?.lines[line];
     if (!target) return;
     const key = lineKey(target);
-    if (expandedTarget?.plate === plate && expandedTarget.key === key) {
+    if (
+      expandedTarget?.kind === 'line' &&
+      expandedTarget.plate === plate &&
+      expandedTarget.key === key
+    ) {
       expandedTarget = undefined;
     } else {
-      expandedTarget = { plate, key };
+      expandedTarget = { kind: 'line', plate, key };
     }
     splitOne = false;
   }
@@ -255,6 +324,7 @@
     );
     if (ok) {
       expandedTarget = {
+        kind: 'line',
         plate,
         key: lineKey({ protein: line.protein, without }),
       };
@@ -414,6 +484,16 @@
     const tallyTimer = setInterval(() => {
       if (document.visibilityState !== 'hidden') void refreshTally();
     }, 10000);
+    // Network ESC/POS printers report live cover/paper sensors; poll gently without flickering Print.
+    const printerTimer = setInterval(() => {
+      if (
+        document.visibilityState !== 'hidden' &&
+        viewState.phase === 'ready' &&
+        !working &&
+        (printerStatus.mode === 'escpos' || !printerStatus.ready)
+      )
+        void checkPrinter({ silent: true, fresh: false });
+    }, 20000);
     // A failed first read is retried by the connection check, which blocks when it fails too.
     void refreshMenu().catch(() => void connectionCheck?.());
     const checkCache = async () => {
@@ -438,6 +518,7 @@
       clearTimeout(toastTimer);
       clearInterval(healthTimer);
       clearInterval(tallyTimer);
+      clearInterval(printerTimer);
       connectionCheck = undefined;
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('pageshow', onShow);
@@ -464,16 +545,29 @@
     return featuresCheck;
   }
 
-  async function checkPrinter() {
-    if (working || checkingPrinter) return;
-    checkingPrinter = true;
-    void configureTracking();
-    printerStatus = {
-      ...printerStatus,
-      message: 'Checking the server’s USB printer…',
-    };
-    printerStatus = await linuxPrinterStatus();
-    checkingPrinter = false;
+  async function checkPrinter(
+    options: { silent?: boolean; fresh?: boolean } = {},
+  ) {
+    if (working || printerProbeInflight) return;
+    const silent = options.silent === true;
+    printerProbeInflight = true;
+    if (!silent) {
+      checkingPrinter = true;
+      void configureTracking();
+      printerStatus = {
+        ...printerStatus,
+        message: 'Checking the server’s printer…',
+      };
+    }
+    try {
+      const next = await linuxPrinterStatus({
+        fresh: options.fresh ?? !silent,
+      });
+      if (mounted) printerStatus = next;
+    } finally {
+      printerProbeInflight = false;
+      if (!silent) checkingPrinter = false;
+    }
   }
 
   function dismissToast() {
@@ -571,7 +665,10 @@
       return;
     }
     confirmingPlate = undefined;
-    applyChange((d) => removeDraftPlate(d, index));
+    if (applyChange((d) => removeDraftPlate(d, index))) {
+      expandedTarget = undefined;
+      splitOne = false;
+    }
   }
 
   async function print(reprint: boolean) {
@@ -655,6 +752,8 @@
       showToast('Printing needs attention', formError, true);
     } finally {
       sending = false;
+      if (printerStatus.mode === 'escpos')
+        void checkPrinter({ silent: true, fresh: true });
     }
   }
 
@@ -675,6 +774,16 @@
     } catch {
       // The copy is a convenience: the PDF stays on the server under View PDF.
     }
+  }
+
+  function attemptChannelLabel(attempt: SessionState['attempts'][number]) {
+    if (attempt.mode !== 'linux-cups')
+      return `Previous ${attempt.mode} attempt`;
+    if (attempt.result?.simulated) return 'Server PDF';
+    const message = attempt.result?.message ?? '';
+    if (/\bnetwork printer\b/i.test(message)) return 'Server network';
+    if (/\bCUPS\b/.test(message)) return 'Server USB';
+    return printerStatus.mode === 'escpos' ? 'Server network' : 'Server USB';
   }
 
   function resetScroll() {
@@ -867,6 +976,9 @@
           <span>{lineCount} of 30 lines</span>
         </div>
         {#each plates as plate, p (p)}
+          {@const plateExpanded = isPlateExpanded(p)}
+          {@const platePanelId = `plate-toppings-${p}`}
+          {@const summary = plateSummary(plate)}
           <div
             class="plate-group"
             class:active={multiPlate && p === current.activePlate}
@@ -899,8 +1011,99 @@
                   >
                 </div>
               {/if}
+              {#if plate.lines.length > 0}
+                <div class="plate-meta multi">
+                  <button
+                    class="plate-toppings-toggle"
+                    class:changed={summary.hasChanges}
+                    class:open={plateExpanded}
+                    aria-expanded={plateExpanded}
+                    aria-controls={platePanelId}
+                    aria-label={`Plate ${p + 1} toppings`}
+                    disabled={!editable}
+                    onclick={() => togglePlateEditor(p)}
+                    ><span>{summary.label}</span>
+                    <span aria-hidden="true">{plateExpanded ? '▴' : '▾'}</span
+                    ></button
+                  >
+                </div>
+              {/if}
             {:else}
-              <p class="plate-sides">Sides: {sidesText(plate)}</p>
+              <div class="plate-meta">
+                <p class="plate-sides">Sides: {sidesText(plate)}</p>
+                {#if plate.lines.length > 0}
+                  <button
+                    class="plate-toppings-toggle"
+                    class:changed={summary.hasChanges}
+                    class:open={plateExpanded}
+                    aria-expanded={plateExpanded}
+                    aria-controls={platePanelId}
+                    aria-label="Plate toppings"
+                    disabled={!editable}
+                    onclick={() => togglePlateEditor(p)}
+                    ><span>{summary.label}</span>
+                    <span aria-hidden="true">{plateExpanded ? '▴' : '▾'}</span
+                    ></button
+                  >
+                {/if}
+              </div>
+            {/if}
+            {#if plateExpanded}
+              <div
+                id={platePanelId}
+                class="inline-toppings plate-toppings"
+                class:changed={summary.hasChanges}
+                role="region"
+                aria-label={multiPlate
+                  ? `Edit toppings for plate ${p + 1}`
+                  : 'Edit toppings for entire plate'}
+              >
+                <div class="plate-toppings-header">
+                  <strong
+                    >{multiPlate
+                      ? `Whole plate ${p + 1}`
+                      : 'Whole plate'}</strong
+                  >
+                  <span
+                    >All {plural(totalTacos([plate]), 'taco')} on this plate</span
+                  >
+                </div>
+                <div class="topping-grid">
+                  {#each toppings as topping (topping)}{@const state =
+                      plateToppingState(plate, topping)}<button
+                      class="toggle topping"
+                      class:mixed={state === 'mixed'}
+                      aria-pressed={state === 'on'
+                        ? 'true'
+                        : state === 'off'
+                          ? 'false'
+                          : 'mixed'}
+                      disabled={!editable}
+                      onclick={() => applyPlateTopping(p, topping)}
+                      ><span aria-hidden="true"
+                        >{state === 'on'
+                          ? '✓'
+                          : state === 'off'
+                            ? '✕'
+                            : '−'}</span
+                      >{topping}{#if state === 'mixed'}<small
+                          class="mixed-tag"
+                          aria-hidden="true">mixed</small
+                        >{/if}</button
+                    >{/each}{#if !summary.allPlain}<button
+                      class="topping-reset plain"
+                      disabled={!editable}
+                      onclick={() => applyAllPlateToppings(p, toppings)}
+                      >Plain</button
+                    >{/if}{#if summary.anyWithout}<button
+                      class="topping-reset"
+                      class:full-row={!summary.allPlain}
+                      disabled={!editable}
+                      onclick={() => applyAllPlateToppings(p, [])}
+                      >All toppings</button
+                    >{/if}
+                </div>
+              </div>
             {/if}
             <ol
               class="saved-lines"
@@ -961,9 +1164,15 @@
                       class="remove-line"
                       aria-label={`Remove ${name}${where}`}
                       disabled={!editable}
-                      onclick={() =>
-                        applyChange((d) => removeDraftLine(d, p, l))}
-                      >{@render icon('trash')}</button
+                      onclick={() => {
+                        const wasLast = plate.lines.length <= 1;
+                        if (applyChange((d) => removeDraftLine(d, p, l))) {
+                          if (wasLast && expandedTarget?.plate === p) {
+                            expandedTarget = undefined;
+                            splitOne = false;
+                          }
+                        }
+                      }}>{@render icon('trash')}</button
                     >
                   </div>
                   {#if expanded}
@@ -1065,11 +1274,18 @@
       {/if}
       {#if !checkingPrinter && !printerStatus.ready}
         <section class="notice error" role="alert">
-          <strong>Printer unavailable</strong>
+          <strong>{printerIssueTitle}</strong>
           <p>{printerStatus.message}</p>
-          <button class="secondary" onclick={checkPrinter} disabled={working}
-            >Check printer</button
+          <button
+            class="secondary"
+            onclick={() => void checkPrinter()}
+            disabled={working}>Check printer</button
           >
+        </section>
+      {:else if printerStatus.ready && printerStatus.hardware?.paperLow}
+        <section class="notice warning" role="status">
+          <strong>Receipt paper is low</strong>
+          <p>Load a fresh roll soon — printing still works.</p>
         </section>
       {/if}
       {#if recoveryNeeded}
@@ -1113,7 +1329,9 @@
               <p>
                 {printerStatus.mode === 'pdf'
                   ? 'A receipt PDF may have been saved. Check the saved PDFs. Nothing will be resent automatically.'
-                  : 'The ticket may have printed or be queued. Check the output and pending CUPS jobs. Nothing will be resent automatically.'}
+                  : printerStatus.mode === 'escpos'
+                    ? 'The ticket may have printed. Check the network printer output before continuing. Nothing will be resent automatically.'
+                    : 'The ticket may have printed or be queued. Check the output and pending CUPS jobs. Nothing will be resent automatically.'}
               </p>
               <label class="output-check"
                 ><input
@@ -1291,43 +1509,96 @@
               <h2 id="usb-title">Printer settings</h2>
               <p>
                 {checkingPrinter
-                  ? 'Checking USB printer…'
+                  ? 'Checking printer…'
                   : printerStatus.ready
                     ? printerStatus.mode === 'pdf'
                       ? 'PDF saving ready'
-                      : 'USB printing ready'
+                      : printerStatus.mode === 'escpos'
+                        ? 'Network printing ready'
+                        : 'USB printing ready'
                     : 'Printer needs attention'}
               </p>
               <p>
                 {printerStatus.mode === 'pdf'
                   ? 'Orders are saved as receipt PDFs on this server.'
-                  : 'Orders print to the USB printer attached to this server.'}
+                  : printerStatus.mode === 'escpos'
+                    ? 'Orders print directly to the network receipt printer over the local network.'
+                    : 'Orders print to the USB printer attached to this server.'}
               </p>
               <dl>
                 <dt>Printer</dt>
                 <dd>
                   {printerStatus.mode === 'pdf'
                     ? 'PDF files'
-                    : 'Star TSP143IIIU'}
+                    : printerStatus.mode === 'escpos'
+                      ? 'Epson TM-T88V (ESC/POS)'
+                      : 'Star TSP143IIIU'}
                 </dd>
                 <dt>
-                  {printerStatus.mode === 'pdf' ? 'Output' : 'CUPS queue'}
+                  {printerStatus.mode === 'pdf'
+                    ? 'Output'
+                    : printerStatus.mode === 'escpos'
+                      ? 'Address'
+                      : 'CUPS queue'}
                 </dt>
                 <dd>
                   {printerStatus.queue ??
                     'Unavailable until the service responds'}
                 </dd>
+                {#if printerStatus.hardware}
+                  <dt>Status</dt>
+                  <dd>
+                    {printerStatus.hardware.online ? 'Online' : 'Offline'}
+                  </dd>
+                  <dt>Cover</dt>
+                  <dd>
+                    {printerStatus.hardware.coverOpen ? 'Open' : 'Closed'}
+                  </dd>
+                  <dt>Paper</dt>
+                  <dd>
+                    {printerStatus.hardware.paperOut
+                      ? 'Out of paper'
+                      : printerStatus.hardware.paperLow
+                        ? 'Low'
+                        : 'OK'}
+                  </dd>
+                  {#if printerStatus.hardware.error}
+                    <dt>Hardware</dt>
+                    <dd>Error reported</dd>
+                  {/if}
+                {/if}
               </dl>
               <p>{printerStatus.message}</p>
               <button
                 class="secondary"
-                onclick={checkPrinter}
+                onclick={() => void checkPrinter()}
                 disabled={working || checkingPrinter}
                 >{checkingPrinter
                   ? 'Checking printer…'
                   : 'Check printer'}</button
               >
-              {#if printerStatus.mode !== 'pdf'}<details>
+              {#if printerStatus.mode === 'escpos'}<details>
+                  <summary>Network printer setup</summary>
+                  <ol>
+                    <li>
+                      Connect the Epson TM-T88V Ethernet interface to the local
+                      network and assign it a static IP (DHCP reservation).
+                    </li>
+                    <li>
+                      Select Network (Epson ESC/POS) and enter the printer’s IP
+                      address in the Admin Station tab, or set
+                      <code>ORDER_PAD_PRINT_MODE=escpos</code> and
+                      <code>ORDER_PAD_PRINTER_HOST</code>.
+                    </li>
+                    <li>
+                      Use Check printer to verify the printer is online, its
+                      cover is closed, and paper is loaded.
+                    </li>
+                  </ol>
+                  <p>
+                    Always check physical output before deliberately reprinting.
+                  </p>
+                </details>{:else if printerStatus.mode !== 'pdf'}<details>
                   <summary>Server setup</summary>
                   <ol>
                     <li>
@@ -1401,12 +1672,9 @@
                     {#each [...viewState.attempts].reverse() as attempt (attempt.id)}<li
                       >
                         <strong
-                          >{attempt.reprint ? 'REPRINT' : 'ORDER'} · {attempt.mode ===
-                          'linux-cups'
-                            ? attempt.result?.simulated
-                              ? 'Server PDF'
-                              : 'Server USB'
-                            : `Previous ${attempt.mode} attempt`}{attempt.customerCopy
+                          >{attempt.reprint ? 'REPRINT' : 'ORDER'} · {attemptChannelLabel(
+                            attempt,
+                          )}{attempt.customerCopy
                             ? ' · Customer copy'
                             : ''}</strong
                         >

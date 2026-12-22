@@ -7,17 +7,51 @@ import {
   type TicketPrinter,
 } from '../port';
 
+export interface PrinterHardwareStatus {
+  readonly online: boolean;
+  readonly coverOpen: boolean;
+  readonly paperLow: boolean;
+  readonly paperOut: boolean;
+  readonly error: boolean;
+}
+
 export interface LinuxPrinterStatus {
-  readonly mode?: 'cups' | 'pdf';
+  readonly mode?: 'cups' | 'escpos' | 'pdf';
   readonly ready: boolean;
   readonly message: string;
   readonly queue?: string;
+  readonly hardware?: PrinterHardwareStatus;
 }
 
-export async function linuxPrinterStatus(): Promise<LinuxPrinterStatus> {
+function parseHardwareStatus(
+  value: unknown,
+): PrinterHardwareStatus | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const hw = value as Record<string, unknown>;
+  if (
+    typeof hw.online !== 'boolean' ||
+    typeof hw.coverOpen !== 'boolean' ||
+    typeof hw.paperLow !== 'boolean' ||
+    typeof hw.paperOut !== 'boolean' ||
+    typeof hw.error !== 'boolean'
+  )
+    return undefined;
+  return Object.freeze({
+    online: hw.online,
+    coverOpen: hw.coverOpen,
+    paperLow: hw.paperLow,
+    paperOut: hw.paperOut,
+    error: hw.error,
+  });
+}
+
+export async function linuxPrinterStatus(
+  options: { fresh?: boolean } = {},
+): Promise<LinuxPrinterStatus> {
   try {
     const response = await authFetch('/api/printer', {
       cache: 'no-store',
+      headers: options.fresh ? { 'X-Printer-Refresh': '1' } : undefined,
       signal: AbortSignal.timeout(15000),
     });
     const data = await response.json();
@@ -25,13 +59,21 @@ export async function linuxPrinterStatus(): Promise<LinuxPrinterStatus> {
       response.ok &&
       typeof data.ready === 'boolean' &&
       typeof data.message === 'string'
-    )
+    ) {
+      const hardware = parseHardwareStatus(data.hardware);
       return {
-        mode: data.mode === 'pdf' ? 'pdf' : 'cups',
+        mode:
+          data.mode === 'pdf'
+            ? 'pdf'
+            : data.mode === 'escpos'
+              ? 'escpos'
+              : 'cups',
         ready: data.ready,
         message: data.message,
         queue: typeof data.queue === 'string' ? data.queue : undefined,
+        ...(hardware ? { hardware } : {}),
       };
+    }
   } catch {
     /* A static host has no Linux printing service. */
   }

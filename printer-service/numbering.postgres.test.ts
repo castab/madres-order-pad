@@ -109,15 +109,22 @@ it('closes uncompleted orders recorded while the queue is off and resets numbers
   expect(await settings.trackingEnabled()).toBe(false);
   expect(await nextNumber('a')).toBe('0001');
   expect(await nextNumber('b')).toBe('0002');
-  expect(await settings.status()).toEqual({
+  expect(await settings.status()).toMatchObject({
     trackingEnabled: false,
     lastNumber: 2,
     nextNumber: 3,
     openOrders: 2,
     tacosToday: 2 * each,
+    printer: {
+      mode: 'cups',
+      host: '',
+      port: 9100,
+      cupsQueue: 'OrderPad',
+      canSwitch: true,
+    },
   });
   const reset = await settings.resetNumbers();
-  expect(reset).toEqual({
+  expect(reset).toMatchObject({
     lastNumber: 2,
     completedOpen: 2,
     status: {

@@ -1,8 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { resolve, relative, isAbsolute, sep } from 'node:path';
-import { Cups } from './cups';
 import { Printing } from './printing';
-import { PdfOutput } from './output';
+import { PdfOutput, createPrinterProbe } from './output';
 import { PostgresStationRepository } from './station-database';
 import { PostgresMenu } from './menu-database';
 import { Orders } from './orders';
@@ -17,12 +16,17 @@ import {
 } from './access-admin';
 import { createAdminApp, listenAdmin } from './admin-http';
 import { PostgresAdminAuth } from './admin-auth';
-import { PostgresStationSettings } from './station-settings';
+import {
+  PostgresStationSettings,
+  createStationOutput,
+} from './station-settings';
 import {
   parseTrackingEnabled,
   parseDatabaseUrl,
   parseCaptureFrom,
   parsePrintMode,
+  parseOptionalPrinterHost,
+  parseOptionalPrinterPort,
   parseServiceOrigin,
   assertPrintPlatform,
   parseFont,
@@ -56,7 +60,13 @@ if (pdfOutput) {
       'ORDER_PAD_PDF_DIR must be outside the static build directory.',
     );
 }
-const output = pdfOutput ?? new Cups(process.env.ORDER_PAD_QUEUE ?? 'OrderPad');
+const cupsQueue = process.env.ORDER_PAD_QUEUE ?? 'OrderPad';
+const printerHost = parseOptionalPrinterHost(
+  process.env.ORDER_PAD_PRINTER_HOST,
+);
+const printerPort = parseOptionalPrinterPort(
+  process.env.ORDER_PAD_PRINTER_PORT,
+);
 const database = createOrderDatabase(
   parseDatabaseUrl(process.env.DATABASE_URL),
 );
@@ -78,9 +88,26 @@ cleanup.unref();
 const station = new PostgresStationRepository(database, captureFrom);
 await station.check();
 const menu = new PostgresMenu(database);
-const printing = new Printing(output, station, font);
 const orders = new Orders(new PostgresOrderRepository(database), captureFrom);
-const stationSettings = new PostgresStationSettings(database, orders);
+const stationSettings = new PostgresStationSettings(
+  database,
+  orders,
+  undefined,
+  {
+    mode: printMode,
+    host: printerHost,
+    port: printerPort,
+    cupsQueue,
+  },
+);
+const output =
+  pdfOutput ?? createStationOutput(() => stationSettings.printerSettings());
+const printing = new Printing(output, station, font);
+const checkPrinter = createPrinterProbe({
+  output,
+  pdfOutput,
+  isBusy: () => printing.isBusy,
+});
 const server = createApp({
   origin,
   port,
@@ -93,7 +120,7 @@ const server = createApp({
   menu,
   auth,
   proxy: authConfig.proxy,
-
+  checkPrinter,
   pdfOutput,
 });
 await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
@@ -113,6 +140,7 @@ const admin =
         },
         menu,
         station: stationSettings,
+        checkPrinter: () => checkPrinter(true),
         slip: (code, redeemBy) => printAccessSlip(output, code, redeemBy, font),
         slipMode: printMode,
         assets: root,

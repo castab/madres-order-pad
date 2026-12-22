@@ -4,10 +4,10 @@ This guide is for AI coding agents and human contributors. [README.md](README.md
 
 ## The project in brief
 
-Madres Order Pad is a taco order builder for Madres Taco Shop that prints preparation tickets on a Star TSP143IIIU receipt printer. An order is plates of taco lines (a protein and a quantity), each plate with optional sides, and an always-visible tally counts tacos in the order and tacos sent today. It is a fork of Fiona's Order Pad (an ice cream order pad) and runs beside it on the same machine and CUPS queue, so every host-level name (units, paths, port 4176, cookies, database) is `madres-*`. It has two parts:
+Madres Order Pad is a taco order builder for Madres Taco Shop that prints preparation tickets either directly over TCP port 9100 (native ESC/POS) to an Ethernet **Epson TM-T88V (M244A)** or through Linux CUPS on a USB **Star TSP143IIIU** receipt printer. Physical stations can switch live between Network (ESC/POS) and USB (CUPS) from the passkey Admin console's **Station** tab (`station.printer_mode`, `printer_host`, `printer_port`). An order is plates of taco lines (a protein and a quantity), each plate with optional sides, and an always-visible tally counts tacos in the order and tacos sent today. It is a fork of Fiona's Order Pad (an ice cream order pad) and runs beside it on the same machine and CUPS queue, so every host-level name (units, paths, port 4176, cookies, database) is `madres-*`. It has two parts:
 
 - **Browser app** (`src/`): a SvelteKit 3 / Svelte 5 static PWA with two screens, the order builder at `/` and **On the Grill** (the build queue) at `/queue/`. It keeps only transient view state and reads/writes its authenticated browser workspace through same-origin APIs.
-- **Linux service** (`printer-service/`): a Node HTTP server with Prisma/Postgres order persistence. It serves `build/`, renders tickets to PDF with PDFKit, submits them to CUPS with `lp`, keeps drafts, counters, immutable tickets, attempts, dispatch claims and append-only events in required local PostgreSQL 18, and streams queue snapshots over SSE.
+- **Node service** (`printer-service/`): a Node HTTP server with Prisma/Postgres order persistence. It serves `build/`, prints either native ESC/POS over raw TCP 9100 (`escpos.ts` with `DLE EOT` status checks) or renders tickets to PDF with PDFKit and submits them to CUPS with `lp`, keeps drafts, counters, immutable tickets, attempts, dispatch claims and append-only events in required local PostgreSQL 18, and streams queue snapshots over SSE.
 
 The service imports domain code from `src/lib/` directly, so the browser and the server share one ticket model and one validator. There are no prices or payments. There are no personal accounts: each device signs in with its own one-time access code (used within 60 minutes, once, for an 8-hour session) that only the station terminal or the optional tailnet admin page can mint. The service and PostgreSQL must run on the same machine; database unavailability blocks startup and all order work.
 
@@ -27,7 +27,7 @@ Two server routes have no caller in the app: `POST /api/orders` and `GET /api/or
 
 ## Setup and verification
 
-Node 22.17 or later (CI uses Node 24) and npm. CUPS output requires Linux. PDF development output (`ORDER_PAD_PRINT_MODE=pdf`) and all other work run on Windows, macOS and Linux; PDF mode still requires local PostgreSQL 18 and an explicit readable TTF font.
+Node 22.17 or later (CI uses Node 24) and npm. CUPS output requires Linux. Direct network ESC/POS output (`ORDER_PAD_PRINT_MODE=escpos`), PDF development output (`ORDER_PAD_PRINT_MODE=pdf`) and all other work run on Windows, macOS and Linux; PDF mode still requires local PostgreSQL 18 and an explicit readable TTF font.
 
 ```sh
 npm ci

@@ -2,32 +2,52 @@ import { describe, expect, it } from 'vitest';
 import {
   parseTrackingEnabled,
   parsePrintMode,
+  parseOptionalPrinterHost,
+  parseOptionalPrinterPort,
   parseServiceOrigin,
   assertPrintPlatform,
+  parseFont,
   parseAdminConfig,
 } from './config';
 
-it('requires an explicit PDF mode and keeps CUPS Linux-only', () => {
+it('supports cups, escpos, and pdf modes and keeps CUPS Linux-only', () => {
   expect(parsePrintMode(undefined)).toBe('cups');
   expect(parsePrintMode('cups')).toBe('cups');
+  expect(parsePrintMode('escpos')).toBe('escpos');
   expect(parsePrintMode('pdf')).toBe('pdf');
-  for (const value of ['', 'PDF', 'false', ' pdf '])
+  for (const value of ['', 'PDF', 'ESCPOS', 'false', ' pdf '])
     expect(() => parsePrintMode(value)).toThrow();
   for (const platform of ['win32', 'darwin', 'linux'] as const) {
     expect(() => assertPrintPlatform('pdf', platform)).not.toThrow();
+    expect(() => assertPrintPlatform('escpos', platform)).not.toThrow();
     if (platform !== 'linux')
       expect(() => assertPrintPlatform('cups', platform)).toThrow();
   }
+  expect(parseOptionalPrinterHost(undefined)).toBeUndefined();
+  expect(parseOptionalPrinterHost('')).toBeUndefined();
+  expect(parseOptionalPrinterHost('192.168.1.50')).toBe('192.168.1.50');
+  expect(() => parseOptionalPrinterHost('http://192.168.1.50')).toThrow();
+  expect(parseOptionalPrinterPort(undefined)).toBe(9100);
+  expect(parseOptionalPrinterPort('9101')).toBe(9101);
+  expect(() => parseOptionalPrinterPort('70000')).toThrow();
+  expect(parseFont(undefined, 'escpos', 'win32')).toBe('');
+  expect(parseFont(undefined, 'escpos', 'linux')).toContain('DejaVuSansMono');
 });
 
-it('allows only loopback HTTP origins in PDF mode', () => {
+it('allows loopback HTTP origins only in PDF and ESC/POS modes', () => {
   for (const host of ['localhost', '127.0.0.1', '[::1]']) {
     expect(parseServiceOrigin(`http://${host}:4174`, 'pdf').protocol).toBe(
+      'http:',
+    );
+    expect(parseServiceOrigin(`http://${host}:4174`, 'escpos').protocol).toBe(
       'http:',
     );
     expect(() => parseServiceOrigin(`http://${host}:4174`, 'cups')).toThrow();
   }
   expect(parseServiceOrigin('https://mint.test', 'cups').origin).toBe(
+    'https://mint.test',
+  );
+  expect(parseServiceOrigin('https://mint.test', 'escpos').origin).toBe(
     'https://mint.test',
   );
   for (const origin of [
@@ -37,8 +57,10 @@ it('allows only loopback HTTP origins in PDF mode', () => {
     'https://mint.test/path',
     'https://user@mint.test',
     'https://mint.test/?q=1',
-  ])
+  ]) {
     expect(() => parseServiceOrigin(origin, 'pdf')).toThrow();
+    expect(() => parseServiceOrigin(origin, 'escpos')).toThrow();
+  }
 });
 
 it.each([
@@ -117,6 +139,12 @@ describe('passkey admin configuration', () => {
       'pdf',
     )!;
     expect(pdfLocal.origin.origin).toBe('http://localhost:4178');
+    const escposLocal = parseAdminConfig(
+      { ORDER_PAD_ADMIN_ORIGIN: 'http://localhost:4178' },
+      new URL('http://localhost:4176'),
+      'escpos',
+    )!;
+    expect(escposLocal.origin.origin).toBe('http://localhost:4178');
   });
 
   it('refuses setting both port and socket or missing origin', () => {

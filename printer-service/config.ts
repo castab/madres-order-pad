@@ -1,4 +1,11 @@
 import { isAbsolute } from 'node:path';
+import {
+  DEFAULT_ESCPOS_PORT,
+  parsePrinterHost,
+  parsePrinterPort,
+} from './escpos';
+
+export type PrintMode = 'cups' | 'escpos' | 'pdf';
 
 /** Optional legacy env check; queue tracking defaults to off and is managed in the admin console. */
 export function parseTrackingEnabled(value: string | undefined): boolean {
@@ -46,22 +53,36 @@ export function parseCaptureFrom(value: string | undefined): string {
     );
   return value;
 }
-export function parsePrintMode(value: string | undefined): 'cups' | 'pdf' {
+export function parsePrintMode(value: string | undefined): PrintMode {
   if (value === undefined || value === 'cups') return 'cups';
-  if (value === 'pdf') return 'pdf';
-  throw new Error('ORDER_PAD_PRINT_MODE must be cups or pdf.');
+  if (value === 'escpos' || value === 'pdf') return value;
+  throw new Error('ORDER_PAD_PRINT_MODE must be cups, escpos, or pdf.');
+}
+
+/** Optional startup default for the network ESC/POS printer IP/hostname. */
+export function parseOptionalPrinterHost(
+  value: string | undefined,
+): string | undefined {
+  if (value === undefined || value === '') return undefined;
+  return parsePrinterHost(value);
+}
+
+/** Startup default TCP port for the network ESC/POS printer (default 9100). */
+export function parseOptionalPrinterPort(value: string | undefined): number {
+  if (value === undefined || value === '') return DEFAULT_ESCPOS_PORT;
+  return parsePrinterPort(value);
 }
 
 export function parseServiceOrigin(
   value: string | undefined,
-  mode: 'cups' | 'pdf',
+  mode: PrintMode,
 ): URL {
   try {
     const origin = new URL(value ?? '');
     if (
       !(
         origin.protocol === 'https:' ||
-        (mode === 'pdf' &&
+        ((mode === 'pdf' || mode === 'escpos') &&
           origin.protocol === 'http:' &&
           ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname))
       ) ||
@@ -75,29 +96,31 @@ export function parseServiceOrigin(
     return origin;
   } catch {
     throw new Error(
-      'ORDER_PAD_ORIGIN must be a root HTTPS origin, or a loopback HTTP origin in PDF mode.',
+      'ORDER_PAD_ORIGIN must be a root HTTPS origin, or a loopback HTTP origin in PDF or ESC/POS mode.',
     );
   }
 }
 
 export function assertPrintPlatform(
-  mode: 'cups' | 'pdf',
+  mode: PrintMode,
   platform = process.platform,
 ): void {
   if (mode === 'cups' && platform !== 'linux')
     throw new Error(
-      'The CUPS service requires Linux. Set ORDER_PAD_PRINT_MODE=pdf for development on other systems.',
+      'The CUPS service requires Linux. Set ORDER_PAD_PRINT_MODE=escpos for a network printer or pdf for development on other systems.',
     );
 }
 
-/** CUPS has a Linux default; PDF mode must name a font explicitly. */
-export function parseFont(value: string | undefined, mode: 'cups' | 'pdf') {
-  return (
-    value ??
-    (mode === 'cups'
-      ? '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'
-      : '')
-  );
+/** CUPS has a Linux default; PDF mode must name a font explicitly; ESC/POS needs no font. */
+export function parseFont(
+  value: string | undefined,
+  mode: PrintMode,
+  platform = process.platform,
+) {
+  if (value !== undefined) return value;
+  if (mode === 'cups' || (mode === 'escpos' && platform === 'linux'))
+    return '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf';
+  return '';
 }
 
 export type AdminConfig = Readonly<
@@ -108,7 +131,7 @@ export type AdminConfig = Readonly<
 export function parseAdminConfig(
   env: NodeJS.ProcessEnv,
   publicOrigin: URL,
-  mode: 'cups' | 'pdf' = 'cups',
+  mode: PrintMode = 'cups',
   mainPort = 4176,
 ): AdminConfig | undefined {
   const {
@@ -135,7 +158,7 @@ export function parseAdminConfig(
     origin = new URL(originValue ?? '');
     const allowedProtocol =
       origin.protocol === 'https:' ||
-      (mode === 'pdf' &&
+      ((mode === 'pdf' || mode === 'escpos') &&
         origin.protocol === 'http:' &&
         ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname));
     if (
@@ -150,7 +173,7 @@ export function parseAdminConfig(
       throw new Error();
   } catch {
     throw new Error(
-      'ORDER_PAD_ADMIN_ORIGIN must be a root HTTPS origin (or loopback HTTP in PDF mode) that differs from ORDER_PAD_ORIGIN.',
+      'ORDER_PAD_ADMIN_ORIGIN must be a root HTTPS origin (or loopback HTTP in PDF or ESC/POS mode) that differs from ORDER_PAD_ORIGIN.',
     );
   }
   if (socket !== undefined && portValue !== undefined)

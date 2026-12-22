@@ -1,6 +1,7 @@
 import { parseTicket, type OrderTicket } from '../src/lib/tickets/ticket';
 import type { PrintAttemptResult } from '../src/lib/printing/port';
-import type { PrintOutput } from './output';
+import type { PrintMode } from './config';
+import { resolveOutput, type PrintOutput } from './output';
 import { receiptHeightMm, receiptPdf } from './receipt';
 
 export interface Request {
@@ -29,12 +30,16 @@ const failed = (
   code,
   message,
 });
-const unknown = (): PrintAttemptResult => ({
+const unknown = (mode: PrintMode | undefined): PrintAttemptResult => ({
   status: 'outcome-unknown',
-  simulated: false,
+  simulated: mode === 'pdf',
   code: 'transport',
   message:
-    'CUPS submission was interrupted or its outcome could not be saved. Inspect paper and CUPS jobs before deliberately reprinting; this attempt will not be submitted again.',
+    mode === 'pdf'
+      ? 'PDF saving was interrupted or its outcome could not be saved. Inspect saved PDFs before deliberately reprinting. Nothing was sent to a physical printer.'
+      : mode === 'escpos'
+        ? 'Network printer transmission was interrupted or its outcome could not be saved. Check the printer paper before deliberately reprinting; this attempt will not be submitted again.'
+        : 'CUPS submission was interrupted or its outcome could not be saved. Inspect paper and CUPS jobs before deliberately reprinting; this attempt will not be submitted again.',
 });
 
 export function parseRequest(value: unknown): Request {
@@ -77,26 +82,24 @@ export class Printing {
     private font: string,
     private render = receiptPdf,
   ) {}
-  private unknown(): PrintAttemptResult {
-    return this.output.mode === 'pdf'
-      ? {
-          ...unknown(),
-          simulated: true,
-          message:
-            'PDF saving was interrupted or its outcome could not be saved. Inspect saved PDFs before deliberately reprinting. Nothing was sent to a physical printer.',
-        }
-      : unknown();
+  private unknown(mode = this.output.mode): PrintAttemptResult {
+    return unknown(mode);
   }
   private failed(
     message: string,
     code: 'transport' | 'invalid-ticket' | 'printer-busy' = 'transport',
+    mode = this.output.mode,
   ): PrintAttemptResult {
-    return this.output.mode === 'pdf'
+    return mode === 'pdf'
       ? { ...failed(message, code), simulated: true }
       : failed(message, code);
   }
   async receipt(attemptId: string): Promise<PrintRecord | undefined> {
     return this.journal.get(attemptId);
+  }
+  /** True while a print job is actively communicating with the printer. */
+  get isBusy(): boolean {
+    return this.busy;
   }
   /** Refuses new prints and resolves once every submission already started has its outcome saved. */
   close(): Promise<void> {
@@ -230,73 +233,85 @@ export class Printing {
         'Could not save exclusive print intent. No job was submitted; inspect existing attempt history before trying again.',
       );
     }
-    let pdf: Buffer;
+    let active = this.output;
+    let payload: Buffer;
     let media: string;
     let jobOptions: string[];
     try {
-      await this.output.waitUntilIdle();
+      active = await resolveOutput(this.output);
+      await active.waitUntilIdle();
       const customerCopy = request.customerCopy === true;
       // One job either way: a customer copy is an extra page, cut off by the printer.
-      const paper = await this.output.prepare(
+      const paper = await active.prepare(
         receiptHeightMm(request.ticket, request.reprint, customerCopy),
         customerCopy,
       );
       media = paper.media;
       jobOptions = paper.jobOptions;
-      pdf = await this.render(
-        request.ticket,
-        request.reprint,
-        this.font,
-        paper.heightMm,
-        customerCopy,
-      );
+      payload = active.renderTicket
+        ? active.renderTicket(request.ticket, request.reprint, customerCopy)
+        : await this.render(
+            request.ticket,
+            request.reprint,
+            this.font,
+            paper.heightMm,
+            customerCopy,
+          );
     } catch (error) {
       const result = this.failed(
         `${(error as Error).message} No job was submitted.`,
+        'transport',
+        active.mode,
       );
       try {
         await this.journal.finish(request, result);
       } catch {
         this.blocked = true;
-        return this.unknown();
+        return this.unknown(active.mode);
       }
       return result;
     }
     try {
       await this.journal.assertPending(request);
     } catch {
-      // Recovery may finalize a waiting attempt. It must never reach lp afterward.
-      return this.unknown();
+      // Recovery may finalize a waiting attempt. It must never reach the printer afterward.
+      return this.unknown(active.mode);
     }
     let result: PrintAttemptResult;
     try {
-      const job = await this.output.submit(
-        pdf,
+      const job = await active.submit(
+        payload,
         media,
         request.attemptId,
         jobOptions,
       );
       result =
-        this.output.mode === 'pdf'
+        active.mode === 'pdf'
           ? {
               status: 'accepted',
               simulated: true,
               message:
                 'Receipt PDF saved. Nothing was sent to a physical printer.',
             }
-          : {
-              status: 'accepted',
-              simulated: false,
-              message: `CUPS accepted job ${job}. This confirms queue submission only. Check the physical ticket and cut; a pending job may print later.`,
-            };
+          : active.mode === 'escpos'
+            ? {
+                status: 'accepted',
+                simulated: false,
+                message: `Sent to network printer (${active.queue}). Check the physical ticket and cut.`,
+              }
+            : {
+                status: 'accepted',
+                simulated: false,
+                message: `CUPS accepted job ${job}. This confirms queue submission only. Check the physical ticket and cut; a pending job may print later.`,
+              };
     } catch {
-      result = this.unknown();
+      result = this.unknown(active.mode);
     }
     try {
       await this.journal.finish(request, result);
     } catch {
       this.blocked = true;
-      return this.unknown();
+      return this.unknown(active.mode);
     }
     return result;
   }

@@ -759,7 +759,83 @@ describe('passkey admin station controls', () => {
       nextNumber: 5,
       openOrders: 2,
       tacosToday: 18,
+      printer: {
+        mode: 'cups',
+        host: '',
+        port: 9100,
+        cupsQueue: 'OrderPad',
+        canSwitch: true,
+        cupsAvailable: true,
+      },
     });
+  });
+
+  it('switches between Network (ESC/POS) and USB (CUPS) printers and validates targets', async () => {
+    const station = new MemoryStationSettings();
+    const { postStation, send, log } = await admin(
+      undefined,
+      undefined,
+      undefined,
+      station,
+    );
+    expect(
+      (await postStation({ command: 'setPrinter', mode: 'bogus' })).status,
+    ).toBe(400);
+    // Network mode requires a valid IP/hostname.
+    const missingHost = await postStation({
+      command: 'setPrinter',
+      mode: 'escpos',
+      host: '',
+    });
+    expect(missingHost.status).toBe(409);
+    expect(JSON.parse(missingHost.body).error).toContain('IP address');
+
+    const toNetwork = await postStation({
+      command: 'setPrinter',
+      mode: 'escpos',
+      host: '192.168.1.50',
+      port: '9100',
+    });
+    expect(toNetwork.status).toBe(200);
+    expect(JSON.parse(toNetwork.body)).toMatchObject({
+      kind: 'printer',
+      printer: {
+        mode: 'escpos',
+        host: '192.168.1.50',
+        port: 9100,
+        cupsQueue: 'OrderPad',
+        canSwitch: true,
+        cupsAvailable: true,
+      },
+    });
+    expect(log).toHaveBeenCalledWith(
+      `Station printer change to escpos by ${actor}.`,
+    );
+
+    // Switching back to CUPS preserves the saved network IP for next time.
+    const backToCups = await postStation({
+      command: 'setPrinter',
+      mode: 'cups',
+    });
+    expect(backToCups.status).toBe(200);
+    expect(JSON.parse(backToCups.body).printer).toMatchObject({
+      mode: 'cups',
+      host: '192.168.1.50',
+      port: 9100,
+    });
+    const status = JSON.parse((await send(adminStationPath)).body);
+    expect(status.printer.mode).toBe('cups');
+    expect(status.printer.host).toBe('192.168.1.50');
+
+    // PDF dev mode refuses physical printer switches.
+    station.setState({ printer: { mode: 'pdf', canSwitch: false } });
+    const refusedPdf = await postStation({
+      command: 'setPrinter',
+      mode: 'escpos',
+      host: '192.168.1.50',
+    });
+    expect(refusedPdf.status).toBe(409);
+    expect(JSON.parse(refusedPdf.body).error).toContain('PDF development mode');
   });
 
   it('toggles queue tracking and logs the actor', async () => {
@@ -814,7 +890,7 @@ describe('passkey admin station controls', () => {
       requestId,
     });
     expect(reset.status).toBe(200);
-    expect(JSON.parse(reset.body)).toEqual({
+    expect(JSON.parse(reset.body)).toMatchObject({
       kind: 'resetNumbers',
       previousLastNumber: 5,
       lastNumber: 0,
@@ -842,7 +918,7 @@ describe('passkey admin station controls', () => {
       confirm: true,
     });
     expect(tallyReset.status).toBe(200);
-    expect(JSON.parse(tallyReset.body)).toEqual({
+    expect(JSON.parse(tallyReset.body)).toMatchObject({
       kind: 'resetTally',
       previousTacos: 12,
       trackingEnabled: true,

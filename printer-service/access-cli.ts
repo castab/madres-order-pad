@@ -3,6 +3,8 @@ import {
   assertPrintPlatform,
   parseDatabaseUrl,
   parseFont,
+  parseOptionalPrinterHost,
+  parseOptionalPrinterPort,
   parsePrintMode,
 } from './config';
 import {
@@ -16,7 +18,7 @@ import {
   createAdminEnrollment,
   revokeAdminAuth,
 } from './admin-auth';
-import { Cups } from './cups';
+import { outputForSettings } from './station-settings';
 import { resetOrderNumbers, resetTacoTally } from './numbering';
 import { tallyDayStart } from '../src/lib/orders/tally';
 import { PdfOutput } from './output';
@@ -114,15 +116,37 @@ try {
       let output;
       let font = '';
       try {
-        assertPrintPlatform(printMode);
-        font = parseFont(process.env.ORDER_PAD_FONT, printMode);
+        let activeMode = printMode;
+        let activeHost = parseOptionalPrinterHost(
+          process.env.ORDER_PAD_PRINTER_HOST,
+        );
+        let activePort = parseOptionalPrinterPort(
+          process.env.ORDER_PAD_PRINTER_PORT,
+        );
+        if (printMode !== 'pdf') {
+          const row = await database.station.findUnique({
+            where: { id: 1 },
+            select: { printerMode: true, printerHost: true, printerPort: true },
+          });
+          if (row?.printerMode === 'cups' || row?.printerMode === 'escpos')
+            activeMode = row.printerMode;
+          if (row?.printerHost) activeHost = row.printerHost;
+          if (row?.printerPort) activePort = row.printerPort;
+        }
+        assertPrintPlatform(activeMode);
+        font = parseFont(process.env.ORDER_PAD_FONT, activeMode);
         output =
           printMode === 'pdf'
             ? new PdfOutput(
                 process.env.ORDER_PAD_PDF_DIR ?? '.receipt-pdfs',
                 font,
               )
-            : new Cups(process.env.ORDER_PAD_QUEUE ?? 'OrderPad');
+            : outputForSettings({
+                mode: activeMode,
+                host: activeHost ?? '',
+                port: activePort,
+                cupsQueue: process.env.ORDER_PAD_QUEUE ?? 'OrderPad',
+              });
       } catch (error) {
         console.error(
           `No slips printed: ${(error as Error).message} The codes above still work, so write them down for staff.`,

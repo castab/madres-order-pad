@@ -591,7 +591,8 @@ export class Updater {
     env: Record<string, string>,
   ): Promise<string | undefined> {
     const queue =
-      env.ORDER_PAD_PRINT_MODE === 'pdf'
+      env.ORDER_PAD_PRINT_MODE === 'pdf' ||
+      env.ORDER_PAD_PRINT_MODE === 'escpos'
         ? undefined
         : (env.ORDER_PAD_QUEUE ?? 'OrderPad');
     const pendingJob = async () =>

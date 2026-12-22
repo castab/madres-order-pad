@@ -313,6 +313,87 @@ export function splitLineToppings(
   });
 }
 
+export type PlateToppingState = 'on' | 'off' | 'mixed';
+
+/** Whether every line on `plate` keeps `topping`, leaves it off, or is mixed. */
+export function plateToppingState(
+  plate: Pick<Plate, 'lines'>,
+  topping: string,
+): PlateToppingState {
+  if (!plate.lines.length) return 'on';
+  const offCount = plate.lines.filter((line) =>
+    line.without?.includes(topping),
+  ).length;
+  if (offCount === 0) return 'on';
+  if (offCount === plate.lines.length) return 'off';
+  return 'mixed';
+}
+
+/**
+ * Toggle one topping across every taco line on `plate`, preserving each line’s
+ * other topping customizations. Leaves the topping off unless every line on the
+ * plate already leaves it off, merging any lines that become identical.
+ */
+export function togglePlateTopping(
+  draft: OrderDraft,
+  plate: number,
+  topping: string,
+): OrderDraft {
+  const valid = unsubmitted(draft);
+  const target = valid.plates[plate];
+  if (!target) throw new Error('Invalid plate.');
+  if (!target.lines.length) return valid;
+  const restore = target.lines.every((line) => line.without?.includes(topping));
+  const lines = target.lines.reduce<readonly TacoLine[]>((acc, line) => {
+    const current = line.without ?? [];
+    const without = restore
+      ? current.filter((name) => name !== topping)
+      : current.includes(topping)
+        ? current
+        : [...current, topping];
+    const next = parseLine({
+      protein: line.protein,
+      quantity: line.quantity,
+      without,
+    });
+    return mergeLine(acc, next);
+  }, []);
+  const clearEdit = valid.editing?.plate === plate;
+  return parseDraft({
+    ...valid,
+    plates: valid.plates.map((p, i) => (i === plate ? { ...p, lines } : p)),
+    editor: clearEdit ? emptyEditor() : valid.editor,
+    editing: clearEdit ? undefined : valid.editing,
+  });
+}
+
+/** Set every taco line on `plate` to the same left-off toppings, merging matching lines. */
+export function setPlateToppings(
+  draft: OrderDraft,
+  plate: number,
+  without: readonly string[],
+): OrderDraft {
+  const valid = unsubmitted(draft);
+  const target = valid.plates[plate];
+  if (!target) throw new Error('Invalid plate.');
+  if (!target.lines.length) return valid;
+  const lines = target.lines.reduce<readonly TacoLine[]>((acc, line) => {
+    const next = parseLine({
+      protein: line.protein,
+      quantity: line.quantity,
+      without,
+    });
+    return mergeLine(acc, next);
+  }, []);
+  const clearEdit = valid.editing?.plate === plate;
+  return parseDraft({
+    ...valid,
+    plates: valid.plates.map((p, i) => (i === plate ? { ...p, lines } : p)),
+    editor: clearEdit ? emptyEditor() : valid.editor,
+    editing: clearEdit ? undefined : valid.editing,
+  });
+}
+
 export function removeLine(
   draft: OrderDraft,
   plate: number,

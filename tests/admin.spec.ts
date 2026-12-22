@@ -678,3 +678,38 @@ test('toggles the queue and resets taco tally and order numbers separately from 
     page.getByRole('button', { name: 'Reset order numbers' }),
   ).toBeDisabled();
 });
+
+test('switches between Network (Epson ESC/POS) and USB (CUPS) printers on the Station tab', async ({
+  page,
+  admin,
+}) => {
+  await page.goto(admin.url + 'station');
+  await expect(page.locator('#badge')).toHaveText('Ready');
+  await expect(page.locator('#printer-badge')).toHaveText('USB (CUPS)');
+
+  await page.getByRole('button', { name: 'Network (Epson ESC/POS)' }).click();
+  await page.getByLabel('Printer IP address or hostname').fill('192.168.1.50');
+  await page.getByLabel('TCP port').fill('9100');
+  await page.getByRole('button', { name: 'Save printer settings' }).click();
+
+  await expect(
+    page.getByText(
+      'Switched receipt printer to Network (ESC/POS) at 192.168.1.50:9100.',
+    ),
+  ).toBeVisible();
+  await expect(page.locator('#printer-badge')).toHaveText('Network (ESC/POS)');
+  expect((await admin.station.printerSettings()).mode).toBe('escpos');
+  expect((await admin.station.printerSettings()).host).toBe('192.168.1.50');
+
+  // Switch back to USB (CUPS) and confirm the saved network IP is preserved.
+  await page.getByRole('button', { name: 'USB (CUPS)' }).click();
+  await page.getByRole('button', { name: 'Save printer settings' }).click();
+  await expect(
+    page.getByText('Switched receipt printer to USB (CUPS) queue “OrderPad”.'),
+  ).toBeVisible();
+  await expect(page.locator('#printer-badge')).toHaveText('USB (CUPS)');
+  await page.getByRole('button', { name: 'Network (Epson ESC/POS)' }).click();
+  await expect(page.getByLabel('Printer IP address or hostname')).toHaveValue(
+    '192.168.1.50',
+  );
+});

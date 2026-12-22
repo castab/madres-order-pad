@@ -265,6 +265,26 @@ Cancel a specific job in CUPS only after inspecting physical output. Never autom
 
 [Mint base](https://linuxmint.com/download_all.php), [Star driver/support](https://starmicronics.com/support/download/cups-driver-for-linux/), [Star manual](https://starmicronics.com/support/Mannualfolder/common_tsp_linux_en.pdf) (USB/model pp. 8–11, variable length p. 29, cutting p. 31, command values p. 51), [CUPS lp](https://www.cups.org/doc/man-lp.html), [media/options](https://www.cups.org/doc/options.html), [lpstat](https://www.cups.org/doc/man-lpstat.html), [error policy](https://www.cups.org/doc/man-lpadmin.html), [PDFKit fonts](https://pdfkit.org/docs/text.html), [page sizing](https://pdfkit.org/docs/getting_started.html), [Tailscale Serve](https://tailscale.com/kb/1242/tailscale-serve).
 
+## Direct network printing (Epson TM-T88V / ESC/POS)
+
+Madres Order Pad also supports direct raw-TCP ESC/POS printing (port 9100) to an Ethernet-attached **Epson TM-T88V (M244A)** with no CUPS server or OS printer driver. This mode runs on Linux, Windows and macOS, uses the printer's built-in 42-column thermal fonts (WPC1252 code page for English + Spanish accents), checks live printer readiness via `DLE EOT` before sending (online, cover closed, paper present/low), and sends customer copy + partial cut + prep ticket + partial cut in one TCP stream.
+
+1. Connect the Epson TM-T88V Ethernet interface to the local network and assign it a static IP (DHCP reservation on the router or static IP in the printer's web admin).
+2. Either set `ORDER_PAD_PRINT_MODE=escpos` and `ORDER_PAD_PRINTER_HOST=<printer-ip>` (and optional `ORDER_PAD_PRINTER_PORT=9100`) in `.env` / `/etc/madres-order-pad/madres-order-pad.env`, **or** open the passkey Admin console → **Station** tab, choose **Network (Epson ESC/POS)**, enter the printer's IP address, and click **Save printer settings**.
+3. You can switch live between **Network (Epson ESC/POS)** and **USB (CUPS)** on the Admin **Station** tab at any time without restarting the service; the saved network IP is preserved when switching back to CUPS.
+
+### Epson TM-T88V hardware acceptance checks
+
+Physical output has not been verified by automated tests; run these checks on the real printer before using it in service:
+
+1. In Admin → **Station**, select **Network (Epson ESC/POS)**, enter the TM-T88V's IP address, save, and verify the status note reports the printer online and ready.
+2. Open the printer cover and click **Check again** (or **Check printer** in Order tools); verify it reports the cover open and refuses a print with _“No job was submitted.”_ Repeat with paper removed (out of paper).
+3. Print a multi-plate order with Spanish-accented text (if on the menu), sides, a `CON TODO` line, a `NO ONION` exception, and a `PLAIN` line. Verify legibility, giant `#0001` order number, inverse `PLATE n OF m` bar and quantity badges, bold double-height topping exceptions, and clean partial cut with no clipped `Ticket ID`.
+4. Print with **Customer copy** ticked and verify one job outputs the compact customer pickup slip (`MADRES TACO SHOP`, timestamp, order number + name, total), partially cuts, then outputs the prep ticket and partially cuts again.
+5. Print a **REPRINT** and verify the inverse `REPRINT` banner and warning print at the top.
+6. Mint an access code (via Admin or `npm run access -- mint 1`) and verify the access-code slip prints legibly and cuts cleanly.
+7. Switch back to **USB (CUPS)** in Admin → **Station** and confirm CUPS printing still works and the saved Epson IP returns when switching back to Network.
+
 ## PDF development output
 
 For receipt development without paper, set `ORDER_PAD_PRINT_MODE=pdf`. This runs on Windows, macOS and Linux with local PostgreSQL 18. Use a separate development database, an explicit readable `ORDER_PAD_FONT` TTF path, and optionally `ORDER_PAD_PDF_DIR` (default `.receipt-pdfs`). PDF mode permits loopback HTTP origins such as `http://localhost:4176`; CUPS mode still requires Linux and HTTPS. Follow [the complete development setup](../README.md#pdf-development-printing).

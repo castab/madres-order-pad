@@ -567,6 +567,85 @@ test('inline toppings expand on any order line, split off single tacos, support 
   await expect(onion).toHaveCount(0);
 });
 
+test('whole-plate toppings update every line on one plate while preserving other per-line exceptions', async ({
+  page,
+}) => {
+  const { submitted } = await mockUsb(page);
+  await page.goto('/');
+  await addTacos(page, 'Asada', 2);
+  await addTacos(page, 'Chicken', 1);
+  await addTacos(page, 'Chorizo', 1);
+  // Customize one line first (Chicken: no cilantro).
+  await button(page, 'Toppings for Chicken').click();
+  await button(page, 'Cilantro').click();
+  const plateToppings = button(page, 'Plate toppings');
+  await expect(plateToppings).toContainText('Plate: Mixed');
+  await plateToppings.click();
+  await expect(plateToppings).toHaveAttribute('aria-expanded', 'true');
+  const region = page.getByRole('region', {
+    name: 'Edit toppings for entire plate',
+  });
+  await expect(
+    region.getByRole('button', { name: 'Cilantro' }),
+  ).toHaveAttribute('aria-pressed', 'mixed');
+  await expect(region.getByRole('button', { name: 'Onion' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  // Apply "no onion" to the whole plate; Chicken keeps "no cilantro".
+  await region.getByRole('button', { name: 'Onion' }).click();
+  await expect(region.getByRole('button', { name: 'Onion' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+  await expect(button(page, 'Toppings for Asada, no onion')).toBeVisible();
+  await expect(
+    button(page, 'Toppings for Chicken, no cilantro, no onion'),
+  ).toBeVisible();
+  await expect(button(page, 'Toppings for Chorizo, no onion')).toBeVisible();
+  // Tapping a mixed topping applies it off to every line on the plate.
+  await region.getByRole('button', { name: 'Cilantro' }).click();
+  await expect(plateToppings).toContainText('Plate: No cilantro, no onion');
+  // 1-tap Plain and All toppings apply to the whole plate.
+  await region.getByRole('button', { name: 'Plain' }).click();
+  await expect(plateToppings).toContainText('Plate: Plain');
+  await region.getByRole('button', { name: 'All toppings' }).click();
+  await expect(plateToppings).toContainText('Plate toppings');
+  // Apply "no onion" across the whole plate, then add a second plate to verify isolation.
+  await region.getByRole('button', { name: 'Onion' }).click();
+  await expect(plateToppings).toContainText('Plate: No onion');
+  await button(page, '+ New plate').click();
+  await addTacos(page, 'Adobada', 1);
+  // New protein tap closed the drawer; Plate 2 has its own independent toggle.
+  await expect(page.getByRole('region', { name: /Edit toppings/ })).toHaveCount(
+    0,
+  );
+  await expect(button(page, 'Plate 1 toppings')).toContainText(
+    'Plate: No onion',
+  );
+  await expect(button(page, 'Plate 2 toppings')).toContainText(
+    'Plate toppings',
+  );
+  await printButton(page).click();
+  await expect(page.getByLabel('Print notification')).toContainText(
+    'Order #0001 sent',
+  );
+  expect(submitted[0].ticket.plates).toEqual([
+    {
+      lines: [
+        { protein: 'Asada', quantity: 2, without: ['Onion'] },
+        { protein: 'Chicken', quantity: 1, without: ['Onion'] },
+        { protein: 'Chorizo', quantity: 1, without: ['Onion'] },
+      ],
+      sides: [],
+    },
+    {
+      lines: [{ protein: 'Adobada', quantity: 1 }],
+      sides: [],
+    },
+  ]);
+});
+
 test('a customer copy prints only when checked at print time, then clears', async ({
   page,
 }) => {
@@ -607,6 +686,118 @@ test('a customer copy prints only when checked at print time, then clears', asyn
   await expect(
     page.getByText('REPRINT · Server USB · Customer copy', { exact: true }),
   ).toBeVisible();
+});
+
+test('print attempts label network ESC/POS jobs as Server network', async ({
+  page,
+}) => {
+  await mockUsb(page);
+  await page.route('**/api/printer', (route) =>
+    route.fulfill({
+      json: {
+        ready: true,
+        queue: '192.168.10.114:9100',
+        mode: 'escpos',
+        message: 'Network printer 192.168.10.114:9100 is online and ready.',
+      },
+    }),
+  );
+  await page.route('**/api/print', async (route) => {
+    const body = route.request().postDataJSON() as PrintRequest;
+    await route.fulfill({
+      json: {
+        attemptId: body.attemptId,
+        result: {
+          status: 'accepted',
+          simulated: false,
+          message:
+            'Sent to network printer (192.168.10.114:9100). Check the physical ticket and cut.',
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await addTacos(page, 'Asada', 1);
+  await page.getByRole('checkbox', { name: /^Customer copy/ }).check();
+  await printButton(page).click();
+  await expect(page.getByLabel('Print notification')).toContainText(
+    'Order #0001 sent',
+  );
+  await openTools(page);
+  await page.getByText('Print attempts (1)', { exact: true }).click();
+  await expect(
+    page.getByText('ORDER · Server network · Customer copy', { exact: true }),
+  ).toBeVisible();
+});
+
+test('ESC/POS hardware status warns on low paper without blocking printing and updates after a print', async ({
+  page,
+}) => {
+  await mockUsb(page);
+  let coverOpen = false;
+  await page.route('**/api/printer', (route) =>
+    route.fulfill({
+      json: coverOpen
+        ? {
+            ready: false,
+            queue: '192.168.10.114:9100',
+            mode: 'escpos',
+            message:
+              'Network printer at 192.168.10.114:9100 has its cover open. Close the printer cover.',
+            hardware: {
+              online: false,
+              coverOpen: true,
+              paperLow: false,
+              paperOut: false,
+              error: false,
+            },
+          }
+        : {
+            ready: true,
+            queue: '192.168.10.114:9100',
+            mode: 'escpos',
+            message:
+              'Network printer at 192.168.10.114:9100 is online and ready (paper low).',
+            hardware: {
+              online: true,
+              coverOpen: false,
+              paperLow: true,
+              paperOut: false,
+              error: false,
+            },
+          },
+    }),
+  );
+  await page.route('**/api/print', async (route) => {
+    const body = route.request().postDataJSON() as PrintRequest;
+    coverOpen = true;
+    await route.fulfill({
+      json: {
+        attemptId: body.attemptId,
+        result: {
+          status: 'accepted',
+          simulated: false,
+          message:
+            'Sent to network printer (192.168.10.114:9100). Check the physical ticket and cut.',
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await expect(page.getByText('Receipt paper is low')).toBeVisible();
+  await addTacos(page, 'Asada', 1);
+  await expect(printButton(page)).toBeEnabled();
+  await openTools(page);
+  const settings = page.getByRole('region', { name: 'Printer settings' });
+  await expect(settings).toContainText('Online');
+  await expect(settings).toContainText('Closed');
+  await expect(settings).toContainText('Low');
+  await printButton(page).click();
+  // Post-print check catches the open cover automatically.
+  await expect(page.getByText('Printer cover is open')).toBeVisible();
+  await expect(settings).toContainText('Open');
+  await addTacos(page, 'Chicken', 1);
+  await expect(printButton(page)).toBeDisabled();
 });
 
 test('a line left in the editor by an older draft is kept when the next protein is tapped', async ({
